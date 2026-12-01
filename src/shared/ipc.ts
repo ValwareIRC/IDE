@@ -86,6 +86,7 @@ import type {
   TranscriptItem,
   UsageSummary, BackgroundState, BoardTask, ToolCall, GadgetIdea } from './types'
 import type { GadgetInfo } from './gadgets'
+import type { OsLook } from './osLook'
 
 export type GadgetUiMessage =
   | { kind: 'toast'; title: string; detail?: string }
@@ -103,12 +104,38 @@ export const CH = {
   AppOpenExternal: 'app:open-external',
   AppReveal: 'app:reveal',
   AppCopy: 'app:copy',
+  AppStartedList: 'app:started-list',
+  AppStartedStop: 'app:started-stop',
+  AppStartedCount: 'app:started-count',
   FileOpen: 'file:open',
   FileReveal: 'file:reveal',
   FilePart: 'file:part',
   FaceInfo: 'face:info',
   FacePart: 'face:part',
   FacePick: 'face:pick',
+  LinkRequests: 'link:requests',
+  LinkRequestsChanged: 'link:requests-changed',
+  LinkAnswer: 'link:answer',
+  RoomList: 'room:list',
+  RoomGet: 'room:get',
+  RoomPost: 'room:post',
+  RoomAnswer: 'room:answer',
+  RoomResume: 'room:resume',
+  RoomLeave: 'room:leave',
+  RoomChanged: 'room:changed',
+  CompanionState: 'companion:state',
+  CompanionChanged: 'companion:changed',
+  CompanionAskAgain: 'companion:ask-again',
+  CompanionFace: 'companion:face',
+  CompanionMirror: 'companion:mirror',
+  CompanionUsesVoice: 'companion:uses-voice',
+  CompanionLook: 'companion:look',
+  CompanionLookChanged: 'companion:look-changed',
+  CompanionSpeak: 'companion:speak',
+  CompanionStop: 'companion:stop',
+  CompanionListen: 'companion:listen',
+  CompanionRelease: 'companion:release',
+  CompanionHeard: 'companion:heard',
   WinMinimize: 'win:minimize',
   WinMaximize: 'win:maximize',
   WinClose: 'win:close',
@@ -337,6 +364,11 @@ export const CH = {
   DashboardNotes: 'dashboard:notes',
 
   ScratchRun: 'scratch:run',
+  LessonRunRequest: 'lessonRun:request',
+  LessonRunDone: 'lessonRun:done',
+  LessonRunProgress: 'lessonRun:progress',
+  LessonRunFilm: 'lessonRun:film',
+  LessonRunFrame: 'lessonRun:frame',
   ScratchStop: 'scratch:stop',
   ScratchStatus: 'scratch:status',
   /** main → renderer: output of the notebook's cells as it happens. */
@@ -405,12 +437,74 @@ export const CH = {
 
 export type Unsubscribe = () => void
 
+/** One conversation asking to talk with another, waiting for the user on the side being reached. */
+export interface LinkRequest {
+  id: string
+  from: string
+  to: string
+  fromTitle: string
+  fromProject: string
+  toTitle: string
+  toProject: string
+  /** What it wants to say first. */
+  text: string
+  at: number
+}
+
+/**
+ * Something that happened in a room (main/rooms.ts). from and to are session ids, or 'user'; to may be
+ * 'all'. A question carries what was asked and, once answered, the answer.
+ */
+export interface RoomEntry {
+  id: string
+  ts: number
+  from: string
+  to: string
+  kind: 'message' | 'question' | 'answer' | 'joined' | 'left' | 'paused' | 'resumed'
+  text: string
+  question?: QuestionRequest
+  answered?: string
+}
+
+export interface RoomSummary {
+  id: string
+  members: Array<{ id: string; title: string; project: string }>
+  since: number
+}
+
+/** A room as the room tab shows it. */
+export interface RoomView {
+  id: string
+  since: number
+  members: Array<{ id: string; title: string; project: string; model: string | null; status: 'idle' | 'running' | 'waiting'; doing: string; here: boolean }>
+  entries: Array<RoomEntry & { steps?: string[] }>
+  paused: boolean
+  run: number
+  limit: number
+}
+
+export interface CompanionStatus {
+  present: boolean
+  ai: 'ok' | 'denied' | 'pending' | 'no_mind' | 'unknown'
+  memory: 'ok' | 'denied' | 'pending' | 'unknown'
+  name: string | null
+  modelLabel: string | null
+}
+
+export type CompanionFaceEvent =
+  | { type: 'mood'; name: string }
+  | { type: 'act'; name: string }
+  | { type: 'speaking'; level: number; f1: number; f2: number }
+  | { type: 'gaze'; x: number; y: number }
+
 /** The face shown in calls. own: chosen in Settings, rather than the one that comes with Prism. */
 export interface FaceInfo {
   id: string
   name: string
   size: number
   own: boolean
+  /** The OS companion's face, followed while Prism runs on Valerie's OS. */
+  os?: boolean
 }
 
 /** The typed surface exposed on window.prism by the preload bridge. */
@@ -424,6 +518,12 @@ export interface PrismApi {
     reveal(path: string): Promise<void>
     /** Puts text on the computer's clipboard (lib/copy.ts says why it is done here). */
     copy(text: string): Promise<void>
+    /** Programs the agents started that still run, in every window (main/procwatch.ts). */
+    started(): Promise<Array<{ pid: number; name: string; commandLine: string; startedAt: number; command: string; sessionId: string | null; sessionTitle: string | null; project: string | null; leftBehind: boolean }>>
+    /** Stop one, with whatever it started. */
+    stopStarted(pid: number): Promise<void>
+    /** How many were left running after their command ended, whenever that changes. */
+    onStartedCount(cb: (count: number) => void): Unsubscribe
   }
   /** The face shown in calls: a VRM avatar, read a piece at a time so the phone can fetch it too. */
   face: {
@@ -432,6 +532,51 @@ export interface PrismApi {
     part(offset: number): Promise<{ data: string; size: number; next: number }>
     /** Choose a .vrm of your own (a window on the computer only). */
     pick(): Promise<FaceInfo | null>
+  }
+  /**
+   * The OS companion, when Prism runs on Valerie's OS (main/companion.ts): its AI, face and voice as
+   * Prism's defaults. present is false anywhere else, and the rest then does nothing.
+   */
+  /**
+   * Conversations the user lets talk to each other (main/background-host.ts, main/rooms.ts): the requests
+   * waiting for the user, and the rooms where those that were let in talk, with the user there too.
+   */
+  rooms: {
+    requests(): Promise<LinkRequest[]>
+    onRequests(cb: (r: LinkRequest[]) => void): Unsubscribe
+    /** Let it in, or not. Returns the room it joined, when let in. */
+    answer(requestId: string, allow: boolean): Promise<string | null>
+    list(): Promise<RoomSummary[]>
+    get(roomId: string): Promise<RoomView | null>
+    /** to: 'all', or one member's session id. */
+    post(roomId: string, text: string, to: string): Promise<void>
+    answerQuestion(roomId: string, entryId: string, answer: string): Promise<void>
+    resume(roomId: string): Promise<void>
+    /** Disconnects everyone in it. */
+    leave(roomId: string): Promise<void>
+    onChanged(cb: (roomId: string) => void): Unsubscribe
+  }
+  companion: {
+    state(): Promise<CompanionStatus>
+    onChanged(cb: (s: CompanionStatus) => void): Unsubscribe
+    /** Puts the OS's question about using its AI and memory to the user again. */
+    askAgain(): Promise<void>
+    /** The companion's face moving on the OS, for the call face to follow. */
+    onFace(cb: (e: CompanionFaceEvent) => void): Unsubscribe
+    /** Prism's face moved: the companion on the desktop does the same. */
+    mirror(g: { mood?: string; act?: string }): Promise<void>
+    /** How the OS's desktop looks, while Prism follows it (shared/osLook.ts); null otherwise. */
+    look(): Promise<OsLook | null>
+    onLook(cb: (l: OsLook | null) => void): Unsubscribe
+    /** Whether calls speak and listen through the OS. */
+    usesVoice(): Promise<boolean>
+    /** Said on the OS's speaker in the companion's voice; resolves once said or stopped. */
+    speak(text: string): Promise<{ done: boolean }>
+    stop(): Promise<void>
+    /** Takes the microphone for a call; what is heard arrives through onHeard until release. */
+    listen(): Promise<boolean>
+    release(): Promise<void>
+    onHeard(cb: (t: { text: string; final: boolean; speech?: 'start' | 'end'; overVoice?: boolean }) => void): Unsubscribe
   }
   /** Files the agent handed over with attach_file, found by the transcript item that attached them. */
   files: {
@@ -565,7 +710,7 @@ export interface PrismApi {
     delete(id: string): Promise<void>
     rename(id: string, title: string): Promise<void>
     /** Copy a session and its transcript into a new session: all of it, or up to and including one item (upTo), or only what came before it (before). */
-    duplicate(id: string, opts?: { upTo?: string; before?: string; title?: string; sideOf?: string }): Promise<Session>
+    duplicate(id: string, opts?: { upTo?: string; before?: string; title?: string; sideOf?: string; thread?: { itemId: string; quote: string } }): Promise<Session>
     /** `limit`: only the last that many, oldest first. The phone asks for a tail rather than the whole transcript. */
     items(id: string, limit?: number): Promise<TranscriptItem[]>
     /** Pinned files and extra instructions of one session. */
@@ -646,7 +791,7 @@ export interface PrismApi {
     explainCall(call: ToolCall): Promise<string>
     /** A glance at a change the user saved: a warning, or null. */
     pairGlance(path: string, before: string, after: string): Promise<string | null>
-    cancelBackground(sessionId: string, kind: 'job' | 'timer' | 'helper', id: string): Promise<boolean>
+    cancelBackground(sessionId: string, kind: 'job' | 'timer' | 'helper' | 'link', id: string): Promise<boolean>
     onNotice(cb: (n: { sessionId: string; title: string; body: string }) => void): Unsubscribe
     compact(sessionId: string): Promise<void>
     onEvent(sessionId: string, cb: (ev: AgentEvent) => void): Unsubscribe
@@ -833,6 +978,19 @@ export interface PrismApi {
     spend(days: number): Promise<SpendDay[]>
     /** Where each package's release notes are (its repository's releases), when the registry says. */
     releaseNotes(names: string[]): Promise<Record<string, string | null>>
+  }
+  /** Set only in a Prism started to play one lesson by itself (main/lessonRun.ts). */
+  lessonRun: {
+    /** The lesson this Prism was started for, or null in an ordinary Prism. */
+    request(): Promise<{ demo: unknown; sandboxed: boolean; record: boolean } | null>
+    /** How it went; this Prism then closes. */
+    done(log: unknown): Promise<void>
+    /** How far it has got, so a run that is stopped or runs out of time still says where it was. */
+    progress(p: unknown): Promise<void>
+    /** The next piece of the film of the lesson (WebM). */
+    film(piece: Uint8Array): Promise<void>
+    /** A picture of the window as it is now, kept as <name>.png beside the film. */
+    frame(name: string): Promise<void>
   }
   scratch: {
     /** Run one notebook cell. Its output arrives through onEvent; this settles when the cell has finished. */

@@ -2,7 +2,7 @@ import { create } from 'zustand'
 import { useGadgets } from './gadgets'
 import { useBrowser } from './browser'
 
-export type PanelKind = 'editor' | 'diff' | 'agent' | 'terminal' | 'preview' | 'settings' | 'welcome' | 'usage' | 'gadget' | 'problems' | 'review' | 'plan' | 'context' | 'compare' | 'automations' | 'history' | 'conflict' | 'refactor' | 'references' | 'browser' | 'scratch' | 'dashboard' | 'timeline' | 'impact' | 'spec' | 'tours' | 'catchup' | 'mission' | 'tasks' | 'multiverse' | 'work' | 'searchChats' | 'prs'
+export type PanelKind = 'editor' | 'diff' | 'agent' | 'terminal' | 'preview' | 'settings' | 'welcome' | 'usage' | 'gadget' | 'problems' | 'review' | 'plan' | 'context' | 'compare' | 'automations' | 'history' | 'conflict' | 'refactor' | 'references' | 'browser' | 'scratch' | 'dashboard' | 'timeline' | 'impact' | 'spec' | 'tours' | 'catchup' | 'mission' | 'tasks' | 'multiverse' | 'work' | 'searchChats' | 'prs' | 'started' | 'room'
 
 export interface Reveal {
   line: number
@@ -21,6 +21,8 @@ export interface OpenPanelOptions {
   area?: 'center' | 'right' | 'bottom'
   /** Put a brand-new panel to the right of this existing one instead. */
   beside?: string
+  /** Put a brand-new panel next to (right) or among the tabs of (within) this existing one; ignored if it is not open. */
+  near?: { panel: string; how: 'right' | 'within' }
   /** A look-only tab: the next look-only open takes its place. */
   preview?: boolean
   focus?: boolean
@@ -73,6 +75,10 @@ interface LayoutState {
   openCatchUp(): void
   /** Every session at a glance. */
   openMission(): void
+  /** What the agents started that still runs, in every window. */
+  openStarted(): void
+  /** The room where connected conversations and the user talk together (panels/room). */
+  openRoom(roomId: string): void
   openWork(): void
   openSearchChats(): void
   openPrs(): void
@@ -163,6 +169,8 @@ export const useLayout = create<LayoutState>((set, get) => ({
   openCatchUp: () => get().controller?.open({ kind: 'catchup', id: 'catchup', title: 'While you were away', area: 'center', focus: true }),
   openTours: () => get().controller?.open({ kind: 'tours', id: 'tours', title: 'Tours', area: 'center', focus: true }),
   openMission: () => get().controller?.open({ kind: 'mission', id: 'mission', title: 'Mission control', area: 'center', focus: true }),
+  openStarted: () => get().controller?.open({ kind: 'started', id: 'started', title: 'Running programs', area: 'center', focus: true }),
+  openRoom: (roomId) => get().controller?.open({ kind: 'room', id: `room:${roomId}`, title: 'Talking together', params: { roomId }, area: 'center', focus: true }),
   openWork: () => get().controller?.open({ kind: 'work', id: 'work', title: 'Work', area: 'center', focus: true }),
   openPrs: () => get().controller?.open({ kind: 'prs', id: 'prs', title: 'Pull requests', area: 'center', focus: true }),
   openSearchChats: () => get().controller?.open({ kind: 'searchChats', id: 'searchChats', title: 'Search conversations', area: 'center', focus: true }),

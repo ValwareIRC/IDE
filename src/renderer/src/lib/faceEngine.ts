@@ -29,6 +29,8 @@ export interface FaceInputs {
   /** How loud you are, roughly 0 to 1. */
   mic(): number
   speech(): FaceSpeech
+  /** Where someone else wants her to look, x and y about -1 to 1 (right and up positive), with when it was said; the OS companion's eyes. */
+  gaze?(): { x: number; y: number; at: number } | null
 }
 
 /** head: the face filling a small circle. shoulders: head and shoulders, for the large tile. */
@@ -307,7 +309,12 @@ export class FaceView {
     }
 
     // ---- where she looks: at you, flicking between your eyes; away and up while thinking
-    if (ms >= this.gazeNext) {
+    // the companion on the desktop is looking somewhere: she looks the same way, for as long as it keeps saying so
+    const told = this.inputs.gaze?.()
+    if (told && Date.now() - told.at < 1500 && stage !== 'working') {
+      this.gazeGoal.set(Math.max(-1, Math.min(1, told.x)) * 0.25, Math.max(-1, Math.min(1, told.y)) * 0.15)
+      this.gazeNext = ms + 400
+    } else if (ms >= this.gazeNext) {
       if (stage === 'working') {
         this.gazeGoal.set(this.thinkSide * (0.3 + Math.random() * 0.1), 0.2 + Math.random() * 0.08)
         this.gazeNext = ms + 900 + Math.random() * 1600

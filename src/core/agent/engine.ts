@@ -76,6 +76,8 @@ export interface EngineDeps {
   prism?(): import('./tools/prismctl').PrismHost | null
   /** The scratchpad's runner, for run_snippet. */
   scratch?(): ScratchHost | null
+  /** Plays lessons by themselves (main/lessonRun.ts). */
+  lessons?(): import('./tools/lessons').LessonHost | null
   /** Every skill the project and the user have (core/skills). */
   skills?(): Promise<Skill[]>
   /** The user's own tools (core/customTools). */
@@ -90,6 +92,8 @@ export interface EngineDeps {
   fallbackModel(): ResolvedModel | null
   /** A stronger model to take over when the agent is going round in circles (null = none). */
   strongModel?(): ResolvedModel | null
+  /** The role's model when it is a Claude Agent one, which cannot step into this loop: the run hands over to it instead. */
+  handOverModel?(role: 'strong' | 'fallback'): ModelRef | null
   /** Persist an image a tool produced; returns the stored file name for prism://attach/. */
   storeImage(image: ImagePart): Promise<string>
   emit(sessionId: string, ev: AgentEvent): void
@@ -123,6 +127,8 @@ export interface RunInput {
   agent?: string
   depth: number
   readOnly: boolean
+  /** Only these tools are offered (a gadget model run reading the project); every call is also checked against them. */
+  onlyTools?: string[]
   signal: AbortSignal
   sessionAllow: PermissionRule[]
   systemExtra?: string
@@ -136,6 +142,8 @@ export interface RunOutcome {
   reason: RunEndReason
   error?: string
   lastText: string
+  /** The run stopped so a Claude Agent model (another harness: Claude Code) can carry on from here, as a switch by hand would. */
+  handOver?: { model: ModelRef; why: string }
 }
 
 const RETRY_DELAYS = [1500, 4000, 9000]
@@ -256,6 +264,8 @@ export async function runTurn(deps: EngineDeps, input: RunInput): Promise<RunOut
     gadgets,
     browser: readOnly ? null : (deps.browser?.() ?? null),
     scratch: readOnly ? null : (deps.scratch?.() ?? null),
+    a2ui: lead ? (id) => repo.listItems(id) : null,
+    lessons: lead && !readOnly ? (deps.lessons?.() ?? null) : null,
     custom,
     skills: skillHost,
     impact: readOnly ? null : (deps.impact ?? null),
@@ -276,6 +286,8 @@ export async function runTurn(deps: EngineDeps, input: RunInput): Promise<RunOut
       : null
   })
   if (!info.supportsTools) tools.clear()
+  // a run allowed only certain tools (a gadget's model reading the project) is offered nothing else
+  if (input.onlyTools) for (const name of [...tools.keys()]) if (!input.onlyTools.includes(name)) tools.delete(name)
   // many outside tools are offered by name until the model asks for a source
   const sources = (): string[] => repo.getSessionExtras(input.rootSessionId).toolSources ?? []
   deferOutsideTools(tools, sources(), (g) => {
@@ -437,6 +449,17 @@ export async function runTurn(deps: EngineDeps, input: RunInput): Promise<RunOut
         }
         emit({ type: 'status', text: null })
       }
+      // Still too big for the model, tool descriptions included: say so now. A model given more than it can hold
+      // (the OS's built-in one on a small machine) was left to work on it in silence for ten minutes.
+      const toolTokens = Math.ceil(JSON.stringify(specs).length / 4)
+      if (window && contextTokens + toolTokens > window) {
+        const k = (n: number): string => `${Math.round(n / 1000)}k`
+        const msg = `This needs about ${k(contextTokens + toolTokens)} tokens of room, but ${info.modelId} only has ${k(window)} here. Pick a model with more room for this conversation${info.modelId === 'local' ? ', or give the computer more memory so its own model can start with more' : ''}.`
+        const errItem: SystemItem = { kind: 'system', id: randomUUID(), ts: Date.now(), subkind: 'error', text: msg, meta: { tooBig: true } }
+        repo.appendItem(input.sessionId, errItem)
+        emit({ type: 'item', item: errItem })
+        return finish('error', msg)
+      }
 
       // 4. call the model with retries for stalls and transient failures, then the fallback model
       emit({ type: 'step-start', step, model: modelRef })
@@ -481,6 +504,12 @@ export async function runTurn(deps: EngineDeps, input: RunInput): Promise<RunOut
             emit({ type: 'item', item: note })
             emit({ type: 'step-start', step, model: modelRef })
             continue
+          }
+          // the fallback is a Claude Agent model: this run stops and it carries on, as if picked by hand
+          const hand = !usedFallback && input.depth === 0 ? (deps.handOverModel?.('fallback') ?? null) : null
+          if (hand && hand.modelId !== info.modelId) {
+            note('info', `${msg} ${hand.modelId} takes over through Claude Code for the rest of this request.`, { fallback: hand.modelId })
+            return { ...finish('completed'), handOver: { model: hand, why: msg } }
           }
           const errItem: SystemItem = { kind: 'system', id: randomUUID(), ts: Date.now(), subkind: 'error', text: msg, meta: null }
           repo.appendItem(input.sessionId, errItem)
@@ -655,6 +684,13 @@ export async function runTurn(deps: EngineDeps, input: RunInput): Promise<RunOut
       if (stuck) {
         strikes += 1
         const strong = strikes >= 2 && deps.strongModel ? deps.strongModel() : null
+        // the strong model is a Claude Agent one: this run stops and it carries on, as if picked by hand
+        const hand = strikes >= 2 && !strong && input.depth === 0 ? (deps.handOverModel?.('strong') ?? null) : null
+        if (hand && hand.modelId !== info.modelId) {
+          note('info', `The agent was still going round in circles (${stuck}), so ${hand.modelId} takes over through Claude Code for the rest of this request.`, { escalated: hand.modelId })
+          emit({ type: 'stuck', reason: stuck, action: 'escalated', model: hand.modelId })
+          return { ...finish('completed'), handOver: { model: hand, why: `it kept going round in circles: ${stuck}` } }
+        }
         if (strikes === 1) {
           note('notice', `You seem to be going round in circles: ${stuck}. Stop repeating it. Work out why it is not working (read the error, check your assumptions, look at the code again) and try a different approach, or ask the user if you need something only they know.`, { source: 'stuck', reason: stuck })
           emit({ type: 'stuck', reason: stuck, action: 'nudged' })
@@ -726,6 +762,7 @@ async function callModel(
     const ev = r.value
     if (ev.type === 'text') emit({ type: 'text-delta', text: ev.text })
     else if (ev.type === 'reasoning') emit({ type: 'reasoning-delta', text: ev.text })
+    else if (ev.type === 'status') emit({ type: 'status', text: ev.text })
     else if (ev.type === 'tool-call-start' && !started.has(ev.id)) {
       started.set(ev.id, { name: ev.name, chars: 0 })
       emit({ type: 'status', text: `Preparing ${ev.name}…` })

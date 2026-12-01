@@ -1,0 +1,26 @@
+{
+  "name": "Prism",
+  "versionFiles": ["package.json"],
+  "commit": true,
+  "tag": false,
+  "changelog": false,
+  "steps": [
+    { "name": "Check the code", "run": "corepack pnpm exec tsc --noEmit -p tsconfig.node.json && corepack pnpm exec tsc --noEmit -p tsconfig.web.json" },
+    { "name": "Build the installer", "run": "corepack pnpm dist --out \"C:\\Users\\Valerie\\prism\\dist\"" }
+  ],
+  "artifacts": ["C:/Users/Valerie/prism/dist/Prism-Setup-{version}.exe"],
+  "deliver": [{ "name": "Bring the work into the main copy", "run": "git -C C:/Users/Valerie/prism merge --ff-only work" }],
+  "install": {
+    "run": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts\\upgrade.ps1 {version}",
+    "log": "{temp}/prism-upgrade-{version}.log",
+    "note": "Prism closes and comes back by itself. This panel finishes the story from the install's log once it is back."
+  },
+  "extras": [
+    {
+      "name": "Phone app",
+      "run": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts\\apk.ps1",
+      "artifacts": ["C:/Users/Valerie/prism/dist/Prism-phone-{version}.apk"],
+      "note": "Built only when you ask for one."
+    }
+  ]
+}

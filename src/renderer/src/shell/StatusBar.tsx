@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { CircleAlert, GitBranch, Glasses, Wand2, Lock, Map as MapIcon, ShieldCheck, Sparkles, TriangleAlert, Unlock } from 'lucide-react'
+import { CircleAlert, Cpu, GitBranch, Glasses, Wand2, Lock, Map as MapIcon, ShieldCheck, Sparkles, TriangleAlert, Unlock } from 'lucide-react'
 import type { GitStatus } from '@shared/types'
 import { prism } from '@/lib/ipc'
 import { useApp, modelLabel } from '@/state/app'
@@ -10,6 +10,8 @@ import { useRefactor } from '@/state/refactor'
 import { useUi } from '@/state/ui'
 import { humanCost, humanTokens } from '@/lib/format'
 import { useProblems, allProblems } from '@/state/problems'
+import { CatchUpBar } from '@/panels/catchup/CatchUp'
+import { NoticeBell, NoticeLine } from './Notices'
 
 export function StatusBar(): React.JSX.Element {
   const workspace = useApp((s) => s.workspace)
@@ -19,6 +21,9 @@ export function StatusBar(): React.JSX.Element {
   const session = useSessions((s) => s.sessions.find((x) => x.id === s.active))
   const live = useSessions((s) => (s.active ? s.live[s.active] : undefined))
   const openUsage = useLayout((s) => s.openUsage)
+  // programs an agent's command left running after it ended (main/procwatch.ts)
+  const [leftRunning, setLeftRunning] = useState(0)
+  useEffect(() => prism.app.onStartedCount(setLeftRunning), [])
   const setSide = useUi((s) => s.setSide)
   const [git, setGit] = useState<GitStatus | null>(null)
   const suggestion = useEditor((s) => s.suggestion)
@@ -55,6 +60,12 @@ export function StatusBar(): React.JSX.Element {
 
   return (
     <footer className="statusbar">
+      {leftRunning > 0 && (
+        <button className="sb-item clickable warn" onClick={() => useLayout.getState().openStarted()} title="Programs an agent's command left running after it finished. Click to see them and stop the ones nobody needs.">
+          <Cpu size={12} />
+          {leftRunning} left running
+        </button>
+      )}
       {git?.isRepo && (
         <button className="sb-item clickable" onClick={() => setSide('git')} title="Source control">
           <GitBranch size={12} />
@@ -107,7 +118,10 @@ export function StatusBar(): React.JSX.Element {
           </button>
         </span>
       )}
+      <CatchUpBar />
+      <NoticeLine />
       <span className="sb-spacer" />
+      <NoticeBell />
       {session && (
         <button className="sb-item clickable" data-demo="status:usage" onClick={openUsage} title="Session tokens and cost. Click for usage.">
           <Sparkles size={12} />

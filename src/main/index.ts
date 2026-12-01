@@ -14,7 +14,11 @@ import { GADGET_KIT_CSS, GADGET_KIT_JS } from '@core/gadgets/kit'
 import { placeOf } from '@shared/place'
 import { bootLog } from './bootlog'
 import { handedPath, placeHanded } from './handover'
+import { osFrame } from './companion'
+import { disposeProcWatch, onCount as onStartedCount, shellEnded, shellStarted } from './procwatch'
+import { commandWatch } from '@core/agent/tools/shell'
 import { CH } from '@shared/ipc'
+import { isLessonRunner, prepareLessonRunner, startLessonControl } from './lessonRun'
 
 bootLog(`Prism ${app.getVersion()} starting on ${process.platform}`, process.argv.slice(1).join(' '))
 
@@ -42,7 +46,7 @@ const MIME: Record<string, string> = {
   '.html': 'text/html', '.htm': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript', '.json': 'application/json',
   '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.ico': 'image/x-icon',
   '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.ogg': 'audio/ogg', '.mp4': 'video/mp4', '.webm': 'video/webm', '.pdf': 'application/pdf',
-  '.glb': 'model/gltf-binary', '.gltf': 'model/gltf+json', '.md': 'text/plain', '.txt': 'text/plain'
+  '.glb': 'model/gltf-binary', '.vrm': 'model/gltf-binary', '.gltf': 'model/gltf+json', '.md': 'text/plain', '.txt': 'text/plain'
 }
 const mimeOf = (path: string): string => MIME[path.slice(path.lastIndexOf('.')).toLowerCase()] ?? 'application/octet-stream'
 
@@ -156,7 +160,8 @@ function createWindow(beside: Electron.Rectangle | null): BrowserWindow {
     minWidth: 980,
     minHeight: 620,
     show: false,
-    frame: false,
+    // on Valerie's OS its design draws the frame; everywhere else Prism draws its own
+    frame: !!host && osFrame(host.shared.settings.get()),
     backgroundColor: /^#[0-9a-f]{6}$/i.test(host?.shared.settings.get().appearance.bg ?? '') ? host!.shared.settings.get().appearance.bg : '#07080c',
     title: 'Prism',
     autoHideMenuBar: true,
@@ -189,7 +194,9 @@ function createWindow(beside: Electron.Rectangle | null): BrowserWindow {
     shown = true
     bootLog(`window ${win.id}: shown (${why})`)
     if (state.maximized) win.maximize()
-    win.show()
+    // a Prism playing a lesson by itself (main/lessonRun.ts) must not take the keyboard from the one you are using
+    if (process.env['PRISM_LESSON_RUN']) win.showInactive()
+    else win.show()
   }
   win.once('ready-to-show', () => reveal('first drawing'))
   win.webContents.once('did-finish-load', () => setTimeout(() => reveal('page loaded but not drawn after 2 s'), 2000))
@@ -315,6 +322,10 @@ if (!gotLock) {
 
     bootLog('starting the services')
     host = new Host()
+    // what the agents' commands leave running, followed across every window (main/procwatch.ts)
+    commandWatch.started = (pid, command, sessionId) => shellStarted(pid, command, sessionId)
+    commandWatch.ended = (pid) => shellEnded(pid)
+    onStartedCount((n) => host?.broadcast(CH.AppStartedCount, n))
     bootLog('services started')
     protocol.handle('prism', (req) => {
       const u = new URL(req.url)
@@ -377,6 +388,9 @@ if (!gotLock) {
       console.error('[prism] IPC registration failed:', err)
     }
     host.newWindow = (root) => void openWindow(root)
+    // programs on this computer (the News channel) have lessons played through it; not in a Prism that is itself playing one
+    if (!isLessonRunner()) void startLessonControl(app.getPath('userData')).catch((e: unknown) => bootLog('lesson control did not start', String(e)))
+    else prepareLessonRunner()
     floats = host.floats = new Floats({
       userData: app.getPath('userData'),
       preload: join(__dirname, '../preload/index.js'),
@@ -424,6 +438,7 @@ if (!gotLock) {
   })
 
   app.on('before-quit', () => {
+    disposeProcWatch()
     host?.dispose()
     disposeSpeech()
     disposeKokoro()

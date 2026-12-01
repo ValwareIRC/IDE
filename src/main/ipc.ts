@@ -32,6 +32,7 @@ import { bootLog, booting } from './bootlog'
 import { isClaudeRef } from '@core/claude/translate'
 import { bitebackOn, setBiteback } from '@core/biteback/biteback'
 import { listLessons, readLesson, removeLesson, writeLesson, type LessonScope } from '@core/lessons/lessons'
+import { finishRun, runFilm, runFrame, runProgress, runRequest } from './lessonRun'
 import { exportSession, importSession, type SessionFile } from '@core/history/portable'
 import { sessionFromPage, sessionPage } from '@core/history/page'
 import { SPEC_TEMPLATE } from '@shared/extend'
@@ -39,6 +40,9 @@ import { ruleFromSentence } from '@core/learning/rules'
 import { skillFromHabit } from '@core/learning/learn'
 import { mkdir, unlink } from 'node:fs/promises'
 import { basename } from 'node:path'
+import { answerLink, linked, linkRequests } from './background-host'
+import { osFrame, type Companion } from './companion'
+import { answerInRoom, listRooms, resume, roomOf, roomState, userSaid } from './rooms'
 import { DEFAULT_SETTINGS } from '@core/store/settings'
 import { MemoryStore } from '@core/memory/memory'
 import { explainCall, judgeWays, pairGlance, planSplit, reviewDiff, sharpen, whyCall } from './assist'
@@ -51,6 +55,7 @@ import * as dashboard from '@core/dashboard/overview'
 import { placeOf, wslRoot } from '@shared/place'
 import { RemoteWorkspace } from '@core/remote/remoteWorkspace'
 import { Workspace } from '@core/fs/workspace'
+import { list as listStarted, stop as stopStarted } from './procwatch'
 import { execFile } from 'node:child_process'
 import { getAdapter } from '@core/providers'
 import { isChatModel } from '@core/models/known'
@@ -185,7 +190,8 @@ export function registerIpc(host: Host): IpcDispatch {
     platform: process.platform,
     userData: s.userData,
     encryptionAvailable: s.vault.encryptionAvailable,
-    homeDir: app.getPath('home')
+    homeDir: app.getPath('home'),
+    osFrame: osFrame(s.settings.get())
   }))
   h(CH.AppOpenExternal, (_e, url: string) => (/^https?:/i.test(url) ? shell.openExternal(url) : Promise.resolve()))
   // A file the agent handed over is found through the transcript item that attached it,
@@ -217,6 +223,16 @@ export function registerIpc(host: Host): IpcDispatch {
     }
   })
   h(CH.AppCopy, (_e, text: string) => clipboard.writeText(String(text ?? '')))
+  h(CH.AppStartedList, async () =>
+    (await listStarted()).map((x) => {
+      const sess = x.sessionId ? s.repo.getSession(x.sessionId) : null
+      return { ...x, sessionTitle: sess?.title ?? null, project: sess ? basename(sess.workspace) : null }
+    })
+  )
+  h(CH.AppStartedStop, (_e, pid: number) => {
+    // only something the agents started, never any program on the computer
+    return listStarted().then((all) => (all.some((x) => x.pid === Number(pid)) ? stopStarted(Number(pid)) : undefined))
+  })
   h(CH.AppReveal, (_e, p: string) => {
     const ws = s.requireWorkspace()
     if (placeOf(ws.root).kind === 'ssh') throw new Error('That file is on another computer, so it cannot be shown in this one\'s file manager.')
@@ -267,6 +283,82 @@ export function registerIpc(host: Host): IpcDispatch {
     return faceInfo(p)
   })
 
+  // ---------------------------------------------------------------- conversations talking (background-host.ts, rooms.ts)
+  h(CH.LinkRequests, () => linkRequests(s.repo))
+  h(CH.LinkAnswer, async (_e, id: string, allow: boolean) => {
+    const r = answerLink(String(id), !!allow)
+    if (!r || !allow) return null
+    // the asking side joins them as soon as it hears the answer
+    await new Promise((done) => setTimeout(done, 50))
+    return roomOf(r.to)?.id ?? null
+  })
+  h(CH.RoomList, () => listRooms())
+  h(CH.RoomGet, (_e, id: string) => {
+    const r = roomState(String(id))
+    if (!r) return null
+    const here = s.workspace?.root ?? null
+    const members = r.members.map((m) => {
+      const sess = s.repo.getSession(m)
+      const wb = s.host.bySession(m)
+      return {
+        id: m,
+        title: sess?.title ?? 'a conversation',
+        project: sess ? basename(sess.workspace) : '',
+        model: sess?.model?.modelId ?? null,
+        status: wb ? wb.agent.status(m) : ('idle' as const),
+        doing: wb ? wb.agent.doing(m) : '',
+        here: !!sess && sess.workspace === here
+      }
+    })
+    // what each agent did between the messages it sent, as short lines
+    const steps = new Map<string, Array<{ ts: number; line: string }>>()
+    for (const m of r.members) {
+      const lines: Array<{ ts: number; line: string }> = []
+      for (const it of s.repo.listItems(m)) {
+        if (it.kind !== 'assistant' || it.ts < r.since) continue
+        for (const c of it.toolCalls) {
+          const first = Object.values(c.args ?? {}).find((v) => typeof v === 'string') as string | undefined
+          lines.push({ ts: it.ts, line: `${c.name}${first ? ` ${first.replace(/\s+/g, ' ').slice(0, 80)}` : ''}` })
+        }
+      }
+      steps.set(m, lines)
+    }
+    const lastBy = new Map<string, number>()
+    const entries = r.entries.map((e) => {
+      if (e.kind !== 'message' || e.from === 'user') return e
+      const from = lastBy.get(e.from) ?? r.since
+      lastBy.set(e.from, e.ts)
+      const mine = (steps.get(e.from) ?? []).filter((x) => x.ts >= from && x.ts <= e.ts).map((x) => x.line)
+      return mine.length ? { ...e, steps: mine } : e
+    })
+    return { id: String(id), since: r.since, members, entries, paused: r.paused, run: r.run, limit: s.settings.get().agent.roomLimit ?? 10 }
+  })
+  h(CH.RoomPost, (_e, id: string, text: string, to: string) => {
+    userSaid(String(id), String(text ?? ''), String(to || 'all'))
+  })
+  h(CH.RoomAnswer, (_e, id: string, entryId: string, answer: string) => answerInRoom(String(id), String(entryId), String(answer ?? '')))
+  h(CH.RoomResume, (_e, id: string) => resume(String(id)))
+  h(CH.RoomLeave, (_e, id: string) => {
+    const r = roomState(String(id))
+    if (!r) return
+    for (const a of r.members) for (const b of r.members) if (a < b && linked(a, b)) s.agent.background.sessions.disconnect(a, b, 'user')
+  })
+
+  // ---------------------------------------------------------------- the OS companion (main/companion.ts)
+  // read per request: the workbench a request comes from is only known while it runs
+  const companion = (): Companion => s.shared.companion
+  h(CH.CompanionState, () => companion().state())
+  h(CH.CompanionAskAgain, () => companion().askAgain())
+  h(CH.CompanionMirror, (_e, g: { mood?: string; act?: string }) => companion().mirror({ ...(typeof g?.mood === 'string' ? { mood: g.mood } : {}), ...(typeof g?.act === 'string' ? { act: g.act } : {}) }))
+  h(CH.CompanionLook, () => companion().currentLook())
+  h(CH.CompanionUsesVoice, () => companion().usesVoice())
+  h(CH.CompanionSpeak, (_e, text: string) => companion().speak(String(text)))
+  h(CH.CompanionStop, () => companion().stopSpeaking())
+  h(CH.CompanionListen, (e) => companion().claimMic((t) => {
+    if (e?.sender && !e.sender.isDestroyed()) e.sender.send(CH.CompanionHeard, t)
+  }))
+  h(CH.CompanionRelease, () => companion().releaseMic())
+
   // ---------------------------------------------------------------- endpoints / models
   h(CH.EndpointList, () => s.repo.listEndpoints())
   h(CH.EndpointSave, (_e, raw: unknown) => {
@@ -274,11 +366,13 @@ export function registerIpc(host: Host): IpcDispatch {
     const id = input.id ?? randomUUID()
     if (input.apiKey && input.apiKey.trim()) s.vault.set(id, input.apiKey.trim())
     s.repo.upsertEndpoint({ id, name: input.name, adapter: input.adapter, baseUrl: input.baseUrl, auth: input.auth, extraHeaders: input.extraHeaders ?? {} })
+    s.host.modelsChanged()
     return s.repo.getEndpoint(id)
   })
   h(CH.EndpointDelete, (_e, id: string) => {
     s.vault.delete(id)
     s.repo.deleteEndpoint(id)
+    s.host.modelsChanged()
   })
   h(CH.EndpointProbe, async (_e, id: string) => {
     const ep = s.repo.getEndpoint(id)
@@ -289,6 +383,7 @@ export function registerIpc(host: Host): IpcDispatch {
       const latencyMs = Date.now() - t0
       s.repo.replaceModels(id, models)
       s.repo.recordProbe(id, latencyMs, null)
+      s.host.modelsChanged()
       return { ok: true, latencyMs, models }
     } catch (e) {
       const error = e instanceof Error ? e.message : String(e)
@@ -463,7 +558,7 @@ export function registerIpc(host: Host): IpcDispatch {
     s.repo.updateSession(id, { title })
     s.send(CH.SessionChanged, s.agent.listSessions())
   })
-  h(CH.SessionDuplicate, (_e, id: string, opts?: { upTo?: string; before?: string; title?: string; sideOf?: string }) => {
+  h(CH.SessionDuplicate, (_e, id: string, opts?: { upTo?: string; before?: string; title?: string; sideOf?: string; thread?: { itemId: string; quote: string } }) => {
     const src = s.repo.getSession(id)
     if (!src) throw new Error('Session not found')
     let items = s.repo.listItems(id)
@@ -476,6 +571,12 @@ export function registerIpc(host: Host): IpcDispatch {
     cut(opts?.before, 0)
     const copy = s.repo.createSession(src.workspace, typeof opts?.title === 'string' && opts.title.trim() ? opts.title.trim().slice(0, 120) : `${src.title} (copy)`, src.model, src.mode)
     if (opts?.sideOf) s.repo.setSessionExtras(copy.id, { sideOf: String(opts.sideOf) })
+    // a thread on part of an answer: both ends know of it, so the words stay marked in the answer
+    if (opts?.thread && typeof opts.thread.itemId === 'string' && typeof opts.thread.quote === 'string') {
+      const thread = { itemId: opts.thread.itemId, quote: opts.thread.quote.slice(0, 4000) }
+      s.repo.setSessionExtras(copy.id, { sideOf: id, thread })
+      s.repo.setSessionExtras(id, { threads: [...(s.repo.getSessionExtras(id).threads ?? []), { ...thread, id: copy.id }] })
+    }
     for (const it of items) s.repo.appendItem(copy.id, { ...it, id: randomUUID() })
     s.send(CH.SessionChanged, s.agent.listSessions())
     return s.repo.getSession(copy.id)
@@ -545,7 +646,7 @@ export function registerIpc(host: Host): IpcDispatch {
   h(CH.AgentPending, (_e, sessionId: string) => s.agent.pending(String(sessionId)))
   h(CH.AgentSteer, (_e, sessionId: string, text: string) => s.agent.steer(String(sessionId), String(text ?? '').slice(0, 50_000)))
   h(CH.AgentBackground, (_e, sessionId: string) => s.agent.backgroundState(String(sessionId)))
-  h(CH.AgentBackgroundCancel, (_e, sessionId: string, kind: string, id: string) => s.agent.cancelBackground(String(sessionId), kind === 'job' || kind === 'timer' ? kind : 'helper', String(id)))
+  h(CH.AgentBackgroundCancel, (_e, sessionId: string, kind: string, id: string) => s.agent.cancelBackground(String(sessionId), kind === 'job' || kind === 'timer' || kind === 'link' ? kind : 'helper', String(id)))
   h(CH.AgentSetModel, (_e, sessionId: string, model: ModelRef | null) => s.agent.setModel(sessionId, model && typeof model.endpointId === 'string' && typeof model.modelId === 'string' ? { endpointId: model.endpointId, modelId: model.modelId } : null))
   h(CH.AgentCompact, (_e, sessionId: string) => s.agent.compact(sessionId))
   h(CH.SlashList, () => s.agent.commands())
@@ -949,7 +1050,7 @@ export function registerIpc(host: Host): IpcDispatch {
   h(CH.ExtendList, async () => {
     const skills = (await s.skills()).map(({ body: _body, ...info }) => info)
     // names Prism already uses: a tool of the user's with one of these is not offered
-    const reserved = new Set(buildTools({ shell: { shell: () => s.settings.get().terminal.shell }, readOnly: false, allowSpawn: true, mcp: s.liveMcp(), gadgets: s.gadgets, browser: s.preview, scratch: s.scratch, theme: settingsThemeHost(s.settings), skills: { all: () => [], use: () => {} }, plan: true }).keys())
+    const reserved = new Set(buildTools({ shell: { shell: () => s.settings.get().terminal.shell }, readOnly: false, allowSpawn: true, mcp: s.liveMcp(), gadgets: s.gadgets, browser: s.preview, scratch: s.scratch, a2ui: () => [], theme: settingsThemeHost(s.settings), skills: { all: () => [], use: () => {} }, plan: true }).keys())
     return { skills, tools: await s.customTools.list(reserved) }
   })
   h(CH.ExtendCreate, async (_e, kind: Kind, rawName: string, scope: Scope) => {
@@ -1073,6 +1174,12 @@ export function registerIpc(host: Host): IpcDispatch {
     })
   )
   h(CH.ScratchStop, () => s.scratch.stop('notebook'))
+  // set only in a Prism started to play one lesson by itself (main/lessonRun.ts)
+  h(CH.LessonRunRequest, () => runRequest())
+  h(CH.LessonRunDone, (_e, log: unknown) => finishRun(log))
+  h(CH.LessonRunProgress, (_e, p: unknown) => runProgress(p))
+  h(CH.LessonRunFilm, (_e, piece: Uint8Array) => runFilm(piece))
+  h(CH.LessonRunFrame, (_e, name: string) => runFrame(String(name)))
   h(CH.ScratchStatus, () => s.scratch.status(s.workspace?.root ?? null))
 
   // ---------------------------------------------------------------- browser preview

@@ -1,5 +1,5 @@
 import { runLine } from '../remote/command'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, type Dirent } from 'node:fs'
 import { isAbsolute, join, relative, sep } from 'node:path'
 import type { CheckResult, CheckerInfo, Problem } from '@shared/types'
 
@@ -60,6 +60,14 @@ export function detectCheckers(root: string): Checker[] {
   if (has(root, 'CMakeLists.txt') && has(root, 'build')) {
     out.push({ id: 'cmake', label: 'CMake build', kind: 'types', command: 'cmake --build build' })
   }
+  // Facet 2, the OS's app language: its own checker, from the PATH or as the OS repo builds it (tests/facet.sh),
+  // which is a Linux program, run through WSL on Windows
+  const facet = facetFiles(root)
+  const built = 'build/host/facet'
+  const tool = onPath('facet') ? 'facet' : has(root, built) ? (process.platform === 'win32' ? (onPath('wsl') ? `wsl -e ${built}` : null) : built) : null
+  if (facet.length && tool) {
+    out.push({ id: 'facet', label: 'Facet check', kind: 'types', command: `${tool} check ${facet.map((f) => (/\s/.test(f) ? `"${f}"` : f)).join(' ')}` })
+  }
   const custom = readJson(join(root, '.prism', 'checks.json'))
   const list = Array.isArray(custom) ? custom : Array.isArray(custom?.['checks']) ? (custom['checks'] as unknown[]) : []
   list.forEach((c, i) => {
@@ -69,6 +77,38 @@ export function detectCheckers(root: string): Checker[] {
     out.push({ id: `custom-${i}`, label, kind: o.kind === 'test' || o.kind === 'lint' || o.kind === 'types' ? o.kind : 'custom', command: o.command })
   })
   return out
+}
+
+/** The project's .facet files, a few folders deep, leaving out the folders that hold other people's code and build output. */
+function facetFiles(root: string): string[] {
+  const out: string[] = []
+  const walk = (dir: string, depth: number): void => {
+    if (depth > 4 || out.length >= 200) return
+    let entries: Dirent[]
+    try {
+      entries = readdirSync(join(root, dir), { withFileTypes: true })
+    } catch {
+      return
+    }
+    for (const e of entries) {
+      if (e.isDirectory()) {
+        // folders of examples that are wrong on purpose would fail every check
+        if (!/^(\.git|node_modules|vendor|build|dist|out|attic|target|bad|broken|invalid|fixtures)$/.test(e.name)) walk(dir ? `${dir}/${e.name}` : e.name, depth + 1)
+      } else if (e.name.endsWith('.facet')) out.push(dir ? `${dir}/${e.name}` : e.name)
+    }
+  }
+  walk('', 0)
+  return out
+}
+
+/** A program can be started by name from this computer's PATH. */
+function onPath(name: string): boolean {
+  const exts = process.platform === 'win32' ? (process.env['PATHEXT'] ?? '.EXE;.CMD;.BAT').split(';') : ['']
+  for (const dir of (process.env['PATH'] ?? '').split(process.platform === 'win32' ? ';' : ':')) {
+    if (!dir) continue
+    for (const ext of exts) if (existsSync(join(dir, name + ext.toLowerCase())) || existsSync(join(dir, name + ext))) return true
+  }
+  return false
 }
 
 export function listCheckers(root: string): CheckerInfo[] {
@@ -107,6 +147,12 @@ export function parseProblems(root: string, output: string, source: string): Pro
   for (let i = 0; i < lines.length && problems.length < 500; i++) {
     const line = lines[i]!
     let m: RegExpExecArray | null
+    // the corrected line some checkers print under a problem (Facet's "    fix: ..."): it belongs to that problem
+    if ((m = /^\s+fix:\s*(.+)$/.exec(line)) && problems.length) {
+      const last = problems[problems.length - 1]!
+      last.message = `${last.message} (fix: ${m[1]!.trim()})`.slice(0, 600)
+      continue
+    }
     // tsc: src/a.ts(12,5): error TS2322: message
     if ((m = /^(.+?)\((\d+),(\d+)\):\s+(error|warning|info)\s+([A-Z]+\d+):\s+(.*)$/.exec(line))) {
       add(m[1]!, Number(m[2]), Number(m[3]), sev(m[4]), m[6]!, m[5])

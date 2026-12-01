@@ -1,0 +1,251 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <link rel="stylesheet" href="prism-gadget://_sdk/base.css" />
+    <script src="prism-gadget://_sdk/prism.js"></script>
+    <style>
+      *,
+      *::before,
+      *::after {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        height: 100%;
+        margin: 0;
+      }
+      body {
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        padding: 12px;
+        overflow: hidden;
+      }
+      .versions {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+        gap: 8px;
+        flex: 0 0 auto;
+      }
+      .v {
+        padding: 9px 11px;
+      }
+      .v b {
+        display: block;
+        font-size: 17px;
+        font-weight: 600;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .v span {
+        display: block;
+        font-size: 11px;
+        margin-top: 1px;
+      }
+      .v.behind b {
+        color: var(--amber);
+      }
+      .v.same b {
+        color: var(--mint);
+      }
+      .buttons {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 6px;
+        flex: 0 0 auto;
+      }
+      .buttons button {
+        flex: 1 1 auto;
+        min-width: 92px;
+      }
+      .now {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        flex: 0 0 auto;
+        min-width: 0;
+      }
+      .now .what {
+        flex: 1;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .dot {
+        width: 8px;
+        height: 8px;
+        border-radius: 50%;
+        background: var(--accent);
+        flex: 0 0 auto;
+        animation: pulse 1.1s infinite;
+      }
+      @keyframes pulse {
+        50% {
+          opacity: 0.25;
+        }
+      }
+      #log {
+        flex: 1;
+        min-height: 60px;
+        overflow: auto;
+        padding: 9px 11px;
+        font-size: 11.5px;
+        line-height: 1.5;
+        white-space: pre-wrap;
+        word-break: break-word;
+      }
+      #log .err {
+        color: var(--rose);
+      }
+      .link {
+        display: flex;
+        gap: 10px;
+        align-items: center;
+        flex: 0 0 auto;
+        min-width: 0;
+      }
+      .link img {
+        width: 92px;
+        height: 92px;
+        border-radius: 8px;
+        flex: 0 0 auto;
+      }
+      .link .where {
+        flex: 1;
+        min-width: 0;
+      }
+      .link a {
+        display: block;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        color: var(--accent);
+      }
+      .hide {
+        display: none;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="versions">
+      <div class="card v" id="v-built"><b>…</b><span class="dim">built here</span></div>
+      <div class="card v" id="v-installed"><b>…</b><span class="dim">on this computer</span></div>
+      <div class="card v" id="v-phone"><b>…</b><span class="dim">phone app</span></div>
+    </div>
+
+    <div class="buttons">
+      <button class="primary" data-run="installer">Build</button>
+      <button data-run="apk">Phone app</button>
+      <button data-run="upload">Send to phone</button>
+      <button data-run="upgrade">Upgrade this PC</button>
+      <button data-run="typecheck">Check types</button>
+      <button id="stop" class="hide">Stop</button>
+    </div>
+
+    <div class="now hide" id="now"><span class="dot"></span><span class="what"></span></div>
+
+    <div class="card link hide" id="link">
+      <img id="qr" alt="" />
+      <div class="where">
+        <div class="dim" style="font-size: 11px">Point the phone's camera at this</div>
+        <a id="link-a" target="_blank" rel="noreferrer"></a>
+        <button id="copy" style="margin-top: 6px">Copy the link</button>
+      </div>
+    </div>
+
+    <div class="card mono" id="log"><span class="dim">Nothing has run yet.</span></div>
+
+    <script>
+      const $ = (s) => document.querySelector(s)
+      const log = $('#log')
+      let fresh = true
+
+      function add(line, stream) {
+        if (fresh) {
+          log.textContent = ''
+          fresh = false
+        }
+        const at = log.scrollTop + log.clientHeight > log.scrollHeight - 30
+        const el = document.createElement('div')
+        if (stream === 'err') el.className = 'err'
+        el.textContent = line
+        log.appendChild(el)
+        while (log.childElementCount > 400) log.removeChild(log.firstChild)
+        if (at) log.scrollTop = log.scrollHeight
+      }
+
+      function versions(s) {
+        const same = s.built === s.installed
+        $('#v-built').querySelector('b').textContent = s.built
+        const inst = $('#v-installed')
+        inst.querySelector('b').textContent = s.installed
+        inst.className = 'card v ' + (same ? 'same' : 'behind')
+        inst.querySelector('span').textContent = same ? 'on this computer, up to date' : 'on this computer, behind'
+        const phone = s.apk ? s.apk.name.replace(/^Prism-phone-|\.apk$/g, '') : '—'
+        $('#v-phone').querySelector('b').textContent = phone
+        $('#v-phone').className = 'card v ' + (s.apk && phone === s.built ? 'same' : '')
+      }
+
+      function running(r) {
+        $('#now').classList.toggle('hide', !r)
+        $('#stop').classList.toggle('hide', !r)
+        document.querySelectorAll('[data-run]').forEach((b) => (b.disabled = !!r))
+        if (r) $('#now .what').textContent = r.title
+      }
+
+      function showLink(link, qr) {
+        $('#link').classList.toggle('hide', !link)
+        if (!link) return
+        $('#link-a').textContent = link
+        $('#link-a').href = link
+        if (qr) $('#qr').src = qr
+      }
+
+      prism.ready(async () => {
+        const s = await prism.call('state')
+        versions(s)
+        running(s.running)
+        if (s.lines && s.lines.length) {
+          log.textContent = ''
+          fresh = false
+          for (const l of s.lines) add(l.line, l.stream)
+        }
+        if (s.link) {
+          const q = await prism.call('qr', { link: s.link })
+          showLink(q.link, q.qr)
+        }
+      })
+
+      prism.on('line', (d) => add(d.line, d.stream))
+      prism.on('cleared', () => {
+        log.textContent = ''
+        fresh = true
+        showLink('')
+      })
+      prism.on('state', (s) => {
+        versions(s)
+        running(s.running)
+      })
+      prism.on('link', (d) => showLink(d.link, d.qr))
+
+      document.querySelectorAll('[data-run]').forEach((b) =>
+        b.addEventListener('click', async () => {
+          const r = await prism.call('start', { what: b.dataset.run })
+          if (!r.ok) prism.ui.toast('Not now', r.why)
+        })
+      )
+      $('#stop').addEventListener('click', () => prism.call('stop'))
+      $('#copy').addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText($('#link-a').textContent)
+          prism.ui.toast('Copied', 'The link is on the clipboard.')
+        } catch {
+          prism.ui.toast('Could not copy', 'Select the link and copy it by hand.')
+        }
+      })
+    </script>
+  </body>
+</html>

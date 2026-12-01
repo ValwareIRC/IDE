@@ -418,8 +418,14 @@ export function describe(st: DemoStep): string {
     case 'spotlight': return `Light up “${st.select ?? st.anchor.trim()}” in ${st.file}`
     case 'spotlight.off': return 'Stop lighting up'
     case 'type': return `Type ${st.text.split('\n').length} line${st.text.includes('\n') ? 's' : ''} into ${st.file.replace('.prism/demo-stage/', '').replace(/__/g, '/')}`
+    case 'replace': return `Change “${st.find.trim().slice(0, 40)}” in ${st.file}`
     case 'save': return 'Save the file'
-    case 'terminal': return `Run ${st.command}`
+    case 'terminal': return st.paste ? 'Paste the copied command and run it' : `Run ${st.command ?? ''}`
+    case 'browser.open': return `Open ${st.url} in the browser`
+    case 'browser.find': return `Find “${st.text}” on the page`
+    case 'browser.click': return `Click the link “${st.text}”`
+    case 'browser.back': return 'Go back a page'
+    case 'browser.copy': return `Copy “${st.text.slice(0, 40)}” from the page`
     case 'await.output': return `Wait for “${st.match}” in the terminal`
     case 'gadget.open': return `Open the ${st.id} gadget`
     case 'gadget.press': return `Press “${st.find}” in ${st.gadget}`

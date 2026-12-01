@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Cpu, MessagesSquare, FolderTree, Keyboard, KeyRound, Lightbulb, Palette, Plug, Puzzle, ShieldCheck, SlidersHorizontal, Sparkles, Star, Terminal, Trash2, Users, Zap } from 'lucide-react'
+import { Cpu, Heart, MessagesSquare, FolderTree, Keyboard, KeyRound, Lightbulb, Palette, Plug, Puzzle, ShieldCheck, SlidersHorizontal, Sparkles, Star, Terminal, Trash2, Users, Zap } from 'lucide-react'
 import type { Endpoint, EndpointInput, McpServerConfig, McpStatus, PermissionRule, RemoteInfo, RoutingRule, Settings } from '@shared/types'
 import { prism } from '@/lib/ipc'
 import { useApp, modelKey, refFromKey } from '@/state/app'
@@ -15,6 +15,7 @@ import { FleetsSection } from './FleetsSection'
 import { ThemeStudio } from './ThemeStudio'
 import { ExtendSection } from './ExtendSection'
 import { McpCatalog } from './McpCatalog'
+import { CompanionSection, useCompanion } from './CompanionSection'
 import { CONV_DEFAULT, LAYOUTS } from '@/panels/agent/Turns'
 import { LOCAL_MODELS, VOICE_DEFAULT } from '@/lib/voice'
 import QRCode from 'qrcode'
@@ -22,7 +23,7 @@ import { useLayout } from '@/state/layout'
 import { useFace } from '@/lib/face'
 import type { FaceInfo } from '@shared/ipc'
 
-type Section = 'models' | 'claude' | 'roles' | 'agent' | 'conversation' | 'assist' | 'permissions' | 'editor' | 'files' | 'appearance' | 'keyboard' | 'extend' | 'mcp' | 'fleets'
+type Section = 'companion' | 'models' | 'claude' | 'roles' | 'agent' | 'conversation' | 'assist' | 'permissions' | 'editor' | 'files' | 'appearance' | 'keyboard' | 'extend' | 'mcp' | 'fleets'
 
 const SECTIONS: Array<{ id: Section; label: string; icon: React.ReactNode }> = [
   { id: 'models', label: 'Providers', icon: <Plug size={15} /> },
@@ -43,19 +44,23 @@ const SECTIONS: Array<{ id: Section; label: string; icon: React.ReactNode }> = [
 
 export function SettingsPanel({ section: initial, at }: { section?: string; at?: number }): React.JSX.Element {
   const [section, setSection] = useState<Section>((initial as Section) || 'models')
+  // only on Valerie's OS, where Prism follows its companion
+  const onOs = !!useCompanion()?.present
+  const sections = onOs ? [{ id: 'companion' as Section, label: 'This computer', icon: <Heart size={15} /> }, ...SECTIONS] : SECTIONS
   useEffect(() => {
     if (initial) setSection(initial as Section)
   }, [initial, at])
   return (
     <div className="settings">
       <nav className="settings-nav">
-        {SECTIONS.map((s) => (
+        {sections.map((s) => (
           <button key={s.id} className={cx(section === s.id && 'on')} data-demo={`settings:${s.id}`} onClick={() => setSection(s.id)}>
             {s.icon} {s.label}
           </button>
         ))}
       </nav>
       <div className="settings-body selectable">
+        {section === 'companion' && <CompanionSection />}
         {section === 'models' && <ProvidersSection />}
         {section === 'claude' && <ClaudeSection />}
         {section === 'roles' && <RolesSection />}
@@ -335,8 +340,8 @@ function RolesSection(): React.JSX.Element {
         {role('fast', 'Fast model', 'Session titles, context compaction and small questions. Cheap and quick is ideal. A Claude model answers through Claude Code and counts against your plan.')}
         {role('completion', 'Ghost text', 'Inline completions in the editor. Set to enable; a small fast model works best. Not Claude Agent: it asks on every pause in typing, which through Claude Code is seconds each time and uses your plan fast.', notClaude)}
         {role('vision', 'Vision', 'Describes images for a text-only lead model. Any vision-capable model works.', (m) => m.supportsVision)}
-        {role('fallback', 'Fallback', 'Takes over for the rest of a run when the lead keeps stalling or erroring. Pick a different model or provider. Not Claude Agent: it takes over Prism’s own agent, which cannot run Claude.', (m) => m.supportsTools && notClaude(m))}
-        {role('strong', 'Strong', 'Takes over the rest of a request when the agent keeps going round in circles. A more capable model than the lead. Not Claude Agent: it takes over Prism’s own agent, which cannot run Claude.', (m) => m.supportsTools && notClaude(m))}
+        {role('fallback', 'Fallback', 'Takes over for the rest of a request when the model keeps stalling or erroring. Pick a different model or provider. A Claude Agent model carries on in Claude Code, as if you had switched to it, and the session goes back to its own model afterwards.', (m) => m.supportsTools)}
+        {role('strong', 'Strong', 'Takes over the rest of a request when the model keeps going round in circles. A more capable model than the lead. A Claude Agent model carries on in Claude Code, as if you had switched to it, and the session goes back to its own model afterwards.', (m) => m.supportsTools)}
         {role('review', 'Review', 'Reviews each turn\'s changes when automatic review is on (Helpers & extras). Blank uses the Fast model.')}
       </div>
       <h2 style={{ marginTop: 26 }}>Routing</h2>
@@ -853,6 +858,12 @@ function ConversationSection(): React.JSX.Element {
             (v) => patch({ conversation: { drawn: Number(v) } })
           )}
         </Row>
+        <Row
+          title="Threads open"
+          desc="Select some words in an answer and press Thread (or right-click) to talk about just that part. The thread knows the whole conversation; nothing said in it comes back. On the phone a thread always opens as its own page."
+        >
+          {seg(c.threads ?? 'side', [['side', 'Beside it'], ['under', 'Under the answer'], ['tab', 'In a new tab']], (v) => patch({ conversation: { threads: v } }))}
+        </Row>
         <Row title="The agent's thinking" desc="Under each step, only when you open a step, or never.">
           {seg(c.thinking, [['always', 'Always'], ['opened', 'When opened'], ['never', 'Never']], (v) => patch({ conversation: { thinking: v } }))}
         </Row>
@@ -965,7 +976,7 @@ function FaceSettings(): React.JSX.Element {
     void prism.face.info().then(setInfo).catch(() => setInfo(null))
   }, [f?.path])
   if (!settings || !f) return <></>
-  const which = why ? `The last call could not show it: ${why}` : info === undefined ? 'Looking…' : info ? (info.own ? info.name : 'The one that comes with Prism.') : 'There is no face file to show.'
+  const which = why ? `The last call could not show it: ${why}` : info === undefined ? 'Looking…' : info ? (info.own ? info.name : info.os ? "The companion's, from the OS." : 'The one that comes with Prism.') : 'There is no face file to show.'
   return (
     <>
       <h3 className="settings-sub">Face in calls</h3>

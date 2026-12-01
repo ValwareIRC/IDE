@@ -91,6 +91,13 @@ export interface ClaudeDeps {
    * Claude's own config are left alone so they do not appear twice.
    */
   mcpServers?: Record<string, { type: 'stdio'; command: string; args: string[]; env: Record<string, string> }>
+  /**
+   * Commands run through Prism's own shell tool (in `tools`, as mcp__prism__shell) instead of Claude Code's
+   * Bash, which on Windows loses one of every two backslashes before bash sees them. Both settings used are
+   * the Agent SDK's own, documented for a host that runs Bash itself: disallowedTools takes Bash away,
+   * toolAliases sends a Bash call the model makes anyway to Prism's tool.
+   */
+  ownShell?: boolean
   hooks?: {
     before(sessionId: string, call: ToolCall): Promise<string | null>
     after(sessionId: string, call: ToolCall, isError: boolean): Promise<string | null>
@@ -262,6 +269,7 @@ class LiveClaude {
         this.errTail = (this.errTail + d).slice(-3000)
       },
       mcpServers: { ...(deps.mcpServers ?? {}), ...(this.bridge ? { [this.bridge.config.name]: this.bridge.config } : {}) },
+      ...(deps.ownShell && this.bridge ? { disallowedTools: ['Bash', 'BashOutput', 'KillShell'], toolAliases: { Bash: `${PRISM_PREFIX}shell` } } : {}),
       ...(o.effort ? { effort: o.effort } : {}),
       ...(o.ref.modelId !== 'default' ? { model: o.ref.modelId } : {}),
       ...(o.st?.sessionId ? { resume: o.st.sessionId, ...(o.st.resumeAt ? { resumeSessionAt: o.st.resumeAt } : {}) } : {})

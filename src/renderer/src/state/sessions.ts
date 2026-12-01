@@ -165,6 +165,17 @@ interface SessionsState {
 /** How much of a conversation the phone pulls over the network to begin with. */
 const PHONE_TAIL = 120
 
+// On the phone, after the connection was started again: what happened meanwhile was never heard, so the list
+// and the conversation on screen are fetched again, the latest part only.
+if (typeof window !== 'undefined' && window.__prismMobile) {
+  window.addEventListener('prism:reconnected', () => {
+    const st = useSessions.getState()
+    void st.refresh().catch(() => {})
+    const id = st.active
+    if (id) void prism.sessions.items(id, PHONE_TAIL).then((items) => useSessions.setState((s) => ({ items: { ...s.items, [id]: items } }))).catch(() => {})
+  })
+}
+
 
 /**
  * What the session is in the middle of right now. The cards for a question or an
@@ -480,7 +491,8 @@ export const useSessions = create<SessionsState>((set, get) => ({
     if (!id) return
     try {
       const r = await prism.agent.rewind(id, itemId)
-      const items = await prism.sessions.items(id)
+      // the phone shows only the latest part: the whole of a long conversation is too much to send it at once
+      const items = await prism.sessions.items(id, window.__prismMobile ? PHONE_TAIL : undefined)
       set((s) => ({
         items: { ...s.items, [id]: items },
         draft: { ...s.draft, [id]: r.text },
@@ -683,7 +695,7 @@ function applyEvent(id: string, ev: AgentEvent): void {
       updateSub(id, ev.agent, (sa) => ({ ...sa, status: ev.ok ? 'done' : 'failed', summary: ev.summary, durationMs: ev.durationMs }))
       break
     case 'compaction':
-      void prism.sessions.items(id).then((items) => useSessions.setState((s) => ({ items: { ...s.items, [id]: items } })))
+      void prism.sessions.items(id, window.__prismMobile ? PHONE_TAIL : undefined).then((items) => useSessions.setState((s) => ({ items: { ...s.items, [id]: items } })))
       if (ev.beforeTokens) useUi.getState().toast('info', 'Context compacted', `${Math.round(ev.beforeTokens / 1000)}k → ${Math.round(ev.afterTokens / 1000)}k tokens`)
       break
     case 'checkpoint':
@@ -792,14 +804,21 @@ function pictureFor(name: string): Promise<string> {
     p = new Promise((resolve) => {
       const img = new Image()
       img.onload = () => {
-        const scale = Math.min(1, 512 / Math.max(img.width, img.height))
-        const c = document.createElement('canvas')
-        c.width = Math.max(1, Math.round(img.width * scale))
-        c.height = Math.max(1, Math.round(img.height * scale))
-        c.getContext('2d')!.drawImage(img, 0, 0, c.width, c.height)
-        resolve(c.toDataURL('image/jpeg', 0.8))
+        try {
+          const scale = Math.min(1, 512 / Math.max(img.width, img.height))
+          const c = document.createElement('canvas')
+          c.width = Math.max(1, Math.round(img.width * scale))
+          c.height = Math.max(1, Math.round(img.height * scale))
+          c.getContext('2d')!.drawImage(img, 0, 0, c.width, c.height)
+          resolve(c.toDataURL('image/jpeg', 0.8))
+        } catch {
+          // the browser would not let it be read back: the notification goes without its picture
+          resolve('')
+        }
       }
       img.onerror = () => resolve('')
+      // prism:// counts as another site to the page; asking for it this way lets the picture be read back
+      img.crossOrigin = 'anonymous'
       img.src = `prism://attach/${name}`
     })
     p.catch(() => {})

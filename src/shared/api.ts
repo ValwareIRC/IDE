@@ -22,12 +22,42 @@ export function makeApi(t: Transport): PrismApi {
       info: () => invoke(CH.AppInfo),
       openExternal: (url) => invoke(CH.AppOpenExternal, url),
       reveal: (p) => invoke(CH.AppReveal, p),
-      copy: (text) => invoke(CH.AppCopy, text)
+      copy: (text) => invoke(CH.AppCopy, text),
+      started: () => invoke(CH.AppStartedList),
+      stopStarted: (pid) => invoke(CH.AppStartedStop, pid),
+      onStartedCount: (cb) => on(CH.AppStartedCount, cb)
     },
     face: {
       info: () => invoke(CH.FaceInfo),
       part: (offset) => invoke(CH.FacePart, offset),
       pick: () => invoke(CH.FacePick)
+    },
+    rooms: {
+      requests: () => invoke(CH.LinkRequests),
+      onRequests: (cb) => on(CH.LinkRequestsChanged, cb),
+      answer: (id, allow) => invoke(CH.LinkAnswer, id, allow),
+      list: () => invoke(CH.RoomList),
+      get: (id) => invoke(CH.RoomGet, id),
+      post: (id, text, to) => invoke(CH.RoomPost, id, text, to),
+      answerQuestion: (id, entryId, answer) => invoke(CH.RoomAnswer, id, entryId, answer),
+      resume: (id) => invoke(CH.RoomResume, id),
+      leave: (id) => invoke(CH.RoomLeave, id),
+      onChanged: (cb) => on(CH.RoomChanged, cb)
+    },
+    companion: {
+      state: () => invoke(CH.CompanionState),
+      onChanged: (cb) => on(CH.CompanionChanged, cb),
+      askAgain: () => invoke(CH.CompanionAskAgain),
+      onFace: (cb) => on(CH.CompanionFace, cb),
+      mirror: (g) => invoke(CH.CompanionMirror, g),
+      look: () => invoke(CH.CompanionLook),
+      onLook: (cb) => on(CH.CompanionLookChanged, cb),
+      usesVoice: () => invoke(CH.CompanionUsesVoice),
+      speak: (text) => invoke(CH.CompanionSpeak, text),
+      stop: () => invoke(CH.CompanionStop),
+      listen: () => invoke(CH.CompanionListen),
+      release: () => invoke(CH.CompanionRelease),
+      onHeard: (cb) => on(CH.CompanionHeard, cb)
     },
     files: {
       open: (sid, itemId) => invoke(CH.FileOpen, sid, itemId),
@@ -319,6 +349,13 @@ export function makeApi(t: Transport): PrismApi {
       outdated: () => invoke(CH.DashboardOutdated),
       spend: (days) => invoke(CH.DashboardSpend, days),
       releaseNotes: (names) => invoke(CH.DashboardNotes, names)
+    },
+    lessonRun: {
+      request: () => invoke(CH.LessonRunRequest),
+      done: (log) => invoke(CH.LessonRunDone, log),
+      progress: (p) => invoke(CH.LessonRunProgress, p),
+      film: (piece) => invoke(CH.LessonRunFilm, piece),
+      frame: (name) => invoke(CH.LessonRunFrame, name)
     },
     scratch: {
       run: (cell, lang, code) => invoke(CH.ScratchRun, cell, lang, code),

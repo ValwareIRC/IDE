@@ -5,6 +5,9 @@ import { snapshotProject } from '../../history/snapshot'
 import { randomUUID } from 'node:crypto'
 import { shellRisk } from '../permissions'
 import { findPwsh } from '../../pty/pwsh'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join as joinPath } from 'node:path'
 import { bool, clipOutput, err, num, str, type AgentTool, type ToolContext, type ToolResult } from './types'
 
 const DEFAULT_TIMEOUT = 120_000
@@ -16,7 +19,24 @@ export interface ShellConfig {
   shell: () => string | null
   /** The user's limit for one command, in seconds (Settings, Agent). */
   timeoutSec?: () => number
+  /**
+   * Bash, with each command handed over as a file (for Claude Agent, in place of Claude Code's own Bash
+   * tool). Nothing then stands between the command and bash to change it: Claude Code's tool loses one
+   * of every two backslashes on Windows, so \\ arrives as \ and code written through it comes out wrong.
+   * The folder a command ends in is where the next one starts, as in Claude Code's tool.
+   */
+  bashByFile?: boolean
 }
+
+/** Git for Windows' bash, which sets up its own PATH; elsewhere the system's. */
+function bashExe(): string | null {
+  if (process.platform !== 'win32') return existsSync('/bin/bash') ? '/bin/bash' : null
+  for (const p of [joinPath(process.env['ProgramFiles'] ?? 'C:\\Program Files', 'Git', 'bin', 'bash.exe'), joinPath(process.env['LOCALAPPDATA'] ?? '', 'Programs', 'Git', 'bin', 'bash.exe')]) if (p && existsSync(p)) return p
+  return null
+}
+
+/** Where each conversation's last command ended up, for bashByFile. */
+const lastDir = new Map<string, string>()
 
 /** What the agent is told its shell is, for a folder in this place. */
 export function shellLabelFor(root: string, override: string | null): string {
@@ -167,7 +187,7 @@ export function createShellTools(cfg: ShellConfig): AgentTool[] {
       parameters: {
         type: 'object',
         properties: {
-          command: { type: 'string', description: 'The command line' },
+          command: { type: 'string', description: cfg.bashByFile ? 'The bash command or script, as many lines as needed; written exactly as you send it' : 'The command line' },
           cwd: { type: 'string', description: 'Workspace-relative working directory (default ".")' },
           timeout_ms: { type: 'number', description: `Timeout in ms (default ${(cfg.timeoutSec?.() ?? DEFAULT_TIMEOUT / 1000) * 1000}; longer than that only when needed, max ${Math.max(MAX_TIMEOUT, (cfg.timeoutSec?.() ?? 0) * 1000)})` },
           background: { type: 'boolean', description: 'Return immediately with a job id' },
@@ -184,24 +204,38 @@ export function createShellTools(cfg: ShellConfig): AgentTool[] {
       const command = str(args, 'command').trim()
       if (!command) return err('Empty command.')
       const cwdRel = str(args, 'cwd', '.')
+      const convo = ctx.background?.rootSessionId ?? ctx.sessionId
       let cwd: string
       try {
-        cwd = ctx.workspace.abs(cwdRel)
+        cwd = cfg.bashByFile && !str(args, 'cwd') && lastDir.has(convo) && existsSync(lastDir.get(convo)!) ? lastDir.get(convo)! : ctx.workspace.abs(cwdRel)
       } catch (e) {
         return err(e instanceof Error ? e.message : String(e))
       }
       const userDefault = Math.max(5, cfg.timeoutSec?.() ?? DEFAULT_TIMEOUT / 1000) * 1000
-      const timeoutMs = Math.max(1000, Math.min(Math.max(MAX_TIMEOUT, userDefault), Math.floor(num(args, 'timeout_ms', userDefault))))
-      const background = bool(args, 'background')
+      // timeout and run_in_background are Claude Code's names for these, which Claude may use out of habit
+      const timeoutMs = Math.max(1000, Math.min(Math.max(MAX_TIMEOUT, userDefault), Math.floor(num(args, 'timeout_ms', num(args, 'timeout', userDefault)))))
+      const background = bool(args, 'background') || bool(args, 'run_in_background')
       // what the command changes can be undone like an edit: note the project first (not for long-running jobs)
       const snap = background ? null : await snapshotProject(ctx.workspace).catch(() => null)
       const sh = agentShell(cfg.shell())
       const vars = { PRISM_AGENT: '1', CI: process.env['CI'] ?? '1', FORCE_COLOR: '0', NO_COLOR: '1', PAGER: 'cat', GIT_PAGER: 'cat' }
       // in a WSL or SSH folder the command runs on that side, in bash
-      const run = shellCommand(cwd, command, sh, vars)
-      const child = spawn(run.file, run.args, { cwd: run.cwd, windowsHide: true, env: { ...process.env, ...vars } })
+      const bash = cfg.bashByFile && placeOf(cwd).kind === 'local' ? bashExe() : null
+      let script: { dir: string; ends: string } | null = null
+      let run = shellCommand(cwd, command, sh, vars)
+      if (bash) {
+        const dir = mkdtempSync(joinPath(tmpdir(), 'prism-sh-'))
+        const file = joinPath(dir, 'command.sh')
+        const ends = joinPath(dir, 'cwd')
+        // the command exactly as written, then where it ended up, for the next one
+        writeFileSync(file, `${command}\n__prism_status=$?\n{ pwd -W 2>/dev/null || pwd; } > "$PRISM_CWD_FILE" 2>/dev/null\nexit $__prism_status\n`, 'utf8')
+        run = { file: bash, args: [file], cwd }
+        script = { dir, ends }
+      }
+      const child = spawn(run.file, run.args, { cwd: run.cwd, windowsHide: true, env: { ...process.env, ...vars, ...(script ? { PRISM_CWD_FILE: script.ends } : {}) } })
       const job: Job = { id: randomUUID().slice(0, 8), command, child, output: '', cursor: 0, exitCode: null, startedAt: Date.now(), endedAt: null, owner: background ? (ctx.background ?? null) : null, notifyEnd: background && args['notify'] !== false, killed: false, watchers: [], partial: '' }
       jobs.set(job.id, job)
+      if (child.pid) commandWatch.started?.(child.pid, command, ctx.background?.rootSessionId ?? ctx.sessionId)
       child.stdout?.on('data', (d: Buffer) => {
         const s = d.toString('utf8')
         appendOut(job, s)
@@ -232,6 +266,7 @@ export function createShellTools(cfg: ShellConfig): AgentTool[] {
         })
         child.on('close', (code) => settle(code))
         child.on('exit', (code) => {
+          if (child.pid) commandWatch.ended?.(child.pid)
           setTimeout(() => {
             if (job.endedAt !== null) return
             appendOut(job, '\n[the command ended, but programs it started are still running and holding its output; Prism stopped waiting for them]')
@@ -302,6 +337,15 @@ export function createShellTools(cfg: ShellConfig): AgentTool[] {
       }, timeoutMs)
       const code = await done
       clearTimeout(timer)
+      if (script) {
+        try {
+          const ended = readFileSync(script.ends, 'utf8').trim()
+          if (ended && existsSync(ended)) lastDir.set(convo, ended)
+        } catch {
+          /* it exited early or was stopped: the folder stays where it was */
+        }
+        rmSync(script.dir, { recursive: true, force: true })
+      }
       ctx.signal.removeEventListener('abort', onAbort)
       const out = job.output.trim()
       const durationMs = Date.now() - job.startedAt
@@ -383,6 +427,9 @@ export function createShellTools(cfg: ShellConfig): AgentTool[] {
 
   return [shellTool, jobOutput, jobKill]
 }
+
+/** Told of every command the agent starts and when it ends, to follow what they leave running (main/procwatch.ts). */
+export const commandWatch: { started?: (pid: number, command: string, sessionId: string) => void; ended?: (pid: number) => void } = {}
 
 export function listJobs(): Array<{ id: string; command: string; running: boolean; exitCode: number | null; startedAt: number; endedAt: number | null; tail: string }> {
   return [...jobs.values()].map((j) => ({ id: j.id, command: j.command, running: j.exitCode === null && j.endedAt === null, exitCode: j.exitCode, startedAt: j.startedAt, endedAt: j.endedAt, tail: j.output.slice(-1500) }))

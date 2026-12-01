@@ -1,0 +1,8 @@
+{
+  "id": "deliver",
+  "name": "Deliver",
+  "description": "What is finished here but not yet in the real Prism folder, and the one button that moves it there.",
+  "backend": "backend.mjs",
+  "permissions": { "shell": true, "workspace": "read" },
+  "widget": { "title": "Waiting to deliver" }
+}

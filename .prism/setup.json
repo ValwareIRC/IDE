@@ -1,0 +1,51 @@
+{
+  "needs": [
+    {
+      "name": "git",
+      "check": "git --version",
+      "why": "Prism is kept in git; work happens in the prism-work worktree on branch work.",
+      "fix": "winget install --id Git.Git -e"
+    },
+    {
+      "name": "Node.js",
+      "check": "node --version",
+      "want": ">=22",
+      "why": "Runs the build (electron-vite) and the scripts; package.json asks for 22 or newer.",
+      "fix": "winget install --id OpenJS.NodeJS.LTS -e"
+    },
+    {
+      "name": "pnpm (through corepack)",
+      "check": "corepack pnpm --version",
+      "want": "12.8.1",
+      "why": "package.json pins pnpm@12.8.1, and corepack fetches exactly that one. Always run it as corepack pnpm.",
+      "fix": "corepack enable"
+    },
+    {
+      "name": "Visual C++ redistributable",
+      "path": "C:/Windows/System32/vcruntime140.dll",
+      "why": "Electron and node-pty need it on Windows.",
+      "fix": "winget install --id Microsoft.VCRedist.2015+.x64 -e"
+    },
+    {
+      "name": "Java 21 for the phone app",
+      "check": "\"C:\\Users\\Valerie\\android-tools\\jdk\\jdk-21.0.12.1+1\\bin\\java\" -version",
+      "want": "21.x",
+      "why": "Capacitor's Gradle plugin will not compile under Java 17, which is what JAVA_HOME points at, so scripts/apk.ps1 uses this copy of 21 directly.",
+      "fix": "winget install --id EclipseAdoptium.Temurin.21.JDK -e (then point scripts/apk.ps1 at it)"
+    },
+    {
+      "name": "Android SDK",
+      "path": "C:/Users/Valerie/AppData/Local/Android/Sdk",
+      "why": "Builds the phone app, and adb in its platform-tools is how the Phone panel reaches the phone.",
+      "fix": "Install the Android command-line tools from developer.android.com"
+    },
+    {
+      "name": "Windows' own ssh",
+      "check": "C:\\Windows\\System32\\OpenSSH\\ssh.exe -V",
+      "want": "OpenSSH",
+      "why": "Deploying the relay to glowsite uses Windows' ssh, whose agent holds the key for 'glow'. Git Bash's ssh cannot see that agent.",
+      "fix": "Settings > System > Optional features > OpenSSH Client"
+    }
+  ],
+  "recordedOn": null
+}

@@ -12,7 +12,7 @@ import { watchSpecEdits } from '@/panels/spec/SpecPanel'
 import { TourBar } from '@/panels/tour/Tour'
 import { DemoBar, DemoPointer } from '@/demo/DemoBar'
 import { LessonsLayer } from '@/demo/LessonsUI'
-import { CatchUpBar, watchPresence } from '@/panels/catchup/CatchUp'
+import { watchPresence } from '@/panels/catchup/CatchUp'
 import { TitleBar } from '@/shell/TitleBar'
 import { ActivityRail } from '@/shell/ActivityRail'
 import { Sidebar } from '@/shell/Sidebar'
@@ -26,6 +26,7 @@ import { ErrorBoundary } from '@/components/ErrorBoundary'
 import { QuickAsk } from './shell/QuickAsk'
 import { MobileShell } from './shell/MobileShell'
 import { FloatShell, floatSpec } from './shell/FloatShell'
+import { LinkRequestCards } from '@/panels/room/Room'
 import { WidgetShell, widgetWanted } from './shell/WidgetShell'
 
 /** Set once, for the life of the window: a floating tab is not something that changes. */
@@ -39,6 +40,8 @@ export function App(): React.JSX.Element {
   const bootProblem = useApp((s) => s.bootProblem)
   const workspace = useApp((s) => s.workspace)
   const zen = useUi((s) => s.zen)
+  // zen hides the status bar, so this is the one place that says a message is waiting
+  const zenNew = useUi((s) => (s.zen ? s.notices.filter((n) => !n.read).length : 0))
   useGlobalKeys()
 
   useEffect(() => {
@@ -55,6 +58,30 @@ export function App(): React.JSX.Element {
   useEffect(() => {
     if (!booted) return
     return installGadgetBridge()
+  }, [booted])
+
+  // a Prism started only to play one lesson by itself (for a recording) plays it, reports, and closes
+  useEffect(() => {
+    if (!booted || window.__prismMobile) return
+    void prism.lessonRun
+      .request()
+      .then(async (req) => {
+        if (!req) return
+        const { playUnattended } = await import('@/demo/player')
+        // the project has to be on screen before its files can be opened
+        await new Promise((r) => setTimeout(r, 2500))
+        if (!req.record) return void (await prism.lessonRun.done(await playUnattended(req.demo as import('@/demo/script').Demo, req.sandboxed)))
+        // filmed: the film starts first, so the step times count from its first frame, and a moment of the
+        // finished screen is kept at the end
+        const { startFilming } = await import('@/demo/film')
+        const film = await startFilming()
+        const log = await playUnattended(req.demo as import('@/demo/script').Demo, req.sandboxed, { t0: film.t0, frame: (n) => prism.lessonRun.frame(n) })
+        await new Promise((r) => setTimeout(r, 1500))
+        await prism.lessonRun.frame('end').catch(() => {})
+        const size = await film.stop()
+        await prism.lessonRun.done({ ...log, size: [size.width, size.height] })
+      })
+      .catch((e: unknown) => void prism.lessonRun.done({ ok: false, title: '', steps: [], why: e instanceof Error ? e.message : String(e) }))
   }, [booted])
 
   // the phone has no speech model: this window answers its voice button for it
@@ -213,7 +240,7 @@ export function App(): React.JSX.Element {
         <TitleBar />
         {zen && (
           <button className="zen-exit" onClick={() => useUi.getState().setZen(false)} title="Leave zen mode (Ctrl+Alt+Z)">
-            zen · leave
+            zen{zenNew > 0 ? ` · ${zenNew} new` : ''} · leave
           </button>
         )}
         <div className="app-body">
@@ -238,8 +265,7 @@ export function App(): React.JSX.Element {
       <DemoBar />
       <LessonsLayer />
       <DemoPointer />
-      <CatchUpBar />
-      <Toasts />
+      <LinkRequestCards />
     </>
   )
 }

@@ -46,6 +46,8 @@ export type StreamEvent =
   | { type: 'tool-call-start'; id: string; name: string }
   | { type: 'tool-call-delta'; id: string; argsDelta: string }
   | { type: 'usage'; usage: Partial<Usage> }
+  /** What the provider is waiting on before it can answer (a model still starting), shown as the step's status. */
+  | { type: 'status'; text: string | null }
 
 export interface ChatResult {
   text: string

@@ -7,8 +7,8 @@ const core = resolve(__dirname, 'src/core')
 
 export default defineConfig({
   main: {
-    // zod, diff, the Claude Agent SDK and axe-core (read in as text, which only works bundled) are bundled so the packaged app only has to ship one real module (node-pty)
-    plugins: [externalizeDepsPlugin({ exclude: ['zod', '@anthropic-ai/claude-agent-sdk', 'diff', 'unpdf', '@noble/curves', '@noble/hashes', '@noble/ciphers', 'ws', 'axe-core'] })],
+    // zod, diff, A2UI, the Claude Agent SDK and axe-core (read in as text, which only works bundled) are bundled so the packaged app only has to ship one real module (node-pty)
+    plugins: [externalizeDepsPlugin({ exclude: ['zod', '@anthropic-ai/claude-agent-sdk', 'diff', 'unpdf', '@noble/curves', '@noble/hashes', '@noble/ciphers', 'ws', 'axe-core', '@a2ui/agent', '@a2ui/web_core'] })],
     resolve: { alias: { '@shared': shared, '@core': core } },
     // ws's optional native helpers are stubbed out by the bundler, and it would call into the empty stub
     define: { 'process.env.WS_NO_BUFFER_UTIL': '"1"', 'process.env.WS_NO_UTF_8_VALIDATE': '"1"' },

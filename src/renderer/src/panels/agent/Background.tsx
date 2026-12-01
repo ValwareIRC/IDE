@@ -7,6 +7,7 @@ import { prism } from '@/lib/ipc'
 import { toastError } from '@/state/ui'
 import { cx } from '@/lib/format'
 import { useSessions } from '@/state/sessions'
+import { useLayout } from '@/state/layout'
 
 const KINDS: Record<string, { icon: React.JSX.Element; title: (ok: boolean) => string }> = {
   job: { icon: <SquareTerminal size={13} />, title: (ok) => (ok ? 'A background command finished' : 'A background command failed') },
@@ -16,6 +17,7 @@ const KINDS: Record<string, { icon: React.JSX.Element; title: (ok: boolean) => s
   team: { icon: <Users size={13} />, title: () => 'The team finished' },
   session: { icon: <MessagesSquare size={13} />, title: () => 'A message from another session' },
   'session-reply': { icon: <MessagesSquare size={13} />, title: () => 'Another session replied' },
+  room: { icon: <Users size={13} />, title: () => 'You wrote in the room' },
   lead: { icon: <MessagesSquare size={13} />, title: () => 'A message from the lead agent' },
   stuck: { icon: <RefreshCcw size={13} />, title: () => 'Going round in circles' },
   budget: { icon: <Wallet size={13} />, title: () => 'Budget running low' },
@@ -63,11 +65,53 @@ export function BackgroundBar({ sessionId, state }: { sessionId: string; state: 
   }, [])
   const working = state.helpers.filter((h) => h.running)
   const copies = state.helpers.filter((h) => !h.running && h.isolated)
-  if (!state.jobs.length && !state.timers.length && !working.length && !copies.length) return null
-  const cancel = (kind: 'job' | 'timer' | 'helper', id: string) => () => void prism.agent.cancelBackground(sessionId, kind, id).catch(toastError)
+  const links = state.links ?? []
+  const incoming = state.incoming ?? []
+  const asking = state.asking ?? []
+  if (!state.jobs.length && !state.timers.length && !working.length && !copies.length && !links.length && !incoming.length && !asking.length) return null
+  const cancel = (kind: 'job' | 'timer' | 'helper' | 'link', id: string) => () => void prism.agent.cancelBackground(sessionId, kind, id).catch(toastError)
+  const letIn = (id: string, allow: boolean) => () =>
+    void prism.rooms
+      .answer(id, allow)
+      .then((roomId) => roomId && useLayout.getState().openRoom(roomId))
+      .catch(toastError)
   return (
     <div className="bg-bar">
       <span className="bg-label">Waiting on</span>
+      {incoming.map((r) => (
+        <span key={r.id} className="bg-chip link incoming" title={`"${r.fromTitle}"${r.fromProject ? ` (project ${r.fromProject})` : ''} wants to talk with this conversation. Its first message:\n\n${r.text}`}>
+          <MessagesSquare size={12} />
+          <span className="truncate">{r.fromTitle} wants to talk</span>
+          <button className="btn xs primary" onClick={letIn(r.id, true)}>
+            Let it in
+          </button>
+          <button className="btn xs ghost" onClick={letIn(r.id, false)}>
+            Not now
+          </button>
+        </span>
+      ))}
+      {asking.map((r) => (
+        <span key={r.id} className="bg-chip link" title="The user decides in that conversation whether to let this one in.">
+          <MessagesSquare size={12} />
+          <span className="truncate">waiting for you to let it into {r.toTitle}</span>
+        </span>
+      ))}
+      {links.length > 0 && state.room && (
+        <button className="bg-chip link room" title="Open the room where they talk, and you can too" onClick={() => useLayout.getState().openRoom(state.room!)}>
+          <Users size={12} />
+          <span>Open the room</span>
+        </button>
+      )}
+      {links.map((l) => (
+        <span key={l.id} className="bg-chip link" title={`You let this conversation talk with "${l.title}"${l.project ? ` (project ${l.project})` : ''}. They can message each other until one of them hangs up, or you disconnect them.`}>
+          <MessagesSquare size={12} />
+          <span className="truncate">talking with {l.title}</span>
+          <span className="faint">{l.project ? `${l.project}, ` : ''}{ago(l.since)}</span>
+          <button className="bg-x" title="Disconnect them" aria-label={`Disconnect from ${l.title}`} onClick={cancel('link', l.id)}>
+            <X size={11} />
+          </button>
+        </span>
+      ))}
       {state.jobs.map((j) => (
         <span key={j.id} className="bg-chip job" title={`${j.command}${j.watching.length ? `\nwatching for ${j.watching.join(', ')}` : ''}`}>
           <SquareTerminal size={12} />

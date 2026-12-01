@@ -17,9 +17,16 @@ function builtIn(): string | null {
   return places.find((p) => existsSync(p)) ?? null
 }
 
-/** Your own face if one is set and still there, otherwise the one that comes with Prism. */
-function faceFile(own: string): { path: string; own: boolean } | null {
+/** The OS companion's own face, kept while Prism follows it (main/companion.ts). */
+let companionFace: string | null = null
+export function setCompanionFace(path: string | null): void {
+  companionFace = path
+}
+
+/** Your own face if one is set and still there, then the OS companion's, otherwise the one that comes with Prism. */
+function faceFile(own: string): { path: string; own: boolean; os?: boolean } | null {
   if (own && existsSync(own)) return { path: own, own: true }
+  if (companionFace && existsSync(companionFace)) return { path: companionFace, own: false, os: true }
   const b = builtIn()
   return b ? { path: b, own: false } : null
 }
@@ -30,7 +37,7 @@ export function faceInfo(own: string): FaceInfo | null {
   const s = statSync(f.path)
   // changes whenever the file does, so a phone keeping a copy knows when to fetch again
   const id = createHash('sha1').update(`${f.path}|${s.size}|${s.mtimeMs}`).digest('hex').slice(0, 16)
-  return { id, name: basename(f.path), size: s.size, own: f.own }
+  return { id, name: basename(f.path), size: s.size, own: f.own, ...(f.os ? { os: true } : {}) }
 }
 
 export async function facePart(own: string, offset: number): Promise<{ data: string; size: number; next: number }> {

@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import type { PermissionMode } from '@shared/types'
 import type { Workspace } from '../fs/workspace'
 import { summary as gitSummary } from '../git/git'
+import { personaSection } from '../companion/persona'
 
 export const INSTRUCTION_FILES = ['PRISM.md', '.prism/PRISM.md', 'AGENTS.md', 'CLAUDE.md', '.github/copilot-instructions.md']
 
@@ -120,6 +121,10 @@ Write in GitHub-flavoured markdown. Be concise. Use short paragraphs and lists; 
       : ''
   }`)
 
+  if (!p.isSubagent) {
+    const persona = personaSection()
+    if (persona) lines.push(persona)
+  }
   if (instructions) lines.push(`\n## Project instructions\nFollow these project-specific instructions. They take precedence over general guidance.\n\n${instructions}`)
   if (p.pinned?.length) {
     lines.push(

@@ -7,6 +7,7 @@ import { pathToFileURL } from 'node:url'
 import type { Workspace } from '../fs/workspace'
 import type { AgentTool, ToolResult } from '../agent/tools/types'
 import { GadgetProcess } from './process'
+import type { GadgetModel, GadgetModelEvent } from '@shared/gadgets'
 import { GADGET_ID_RE, type GadgetFiles, type GadgetInfo, type GadgetManifest, type GadgetScope, type GadgetState, type GadgetToolSpec as ToolSpec } from './types'
 import { EXAMPLE_GADGET, EXAMPLE_GADGET_ID } from './examples'
 import { inlinePage } from './inline'
@@ -21,7 +22,10 @@ export interface GadgetManagerDeps {
   runtimeSource: string
   workspace(): Workspace | null
   send(channel: string, payload: unknown): void
-  agentSend(text: string): Promise<void>
+  /** fromPanel: the person pressed something in the gadget, rather than its backend speaking up by itself. */
+  agentSend(text: string, gadget: { id: string; name: string }, fromPanel: boolean): Promise<void>
+  /** A conversation set up or drove this gadget. */
+  usedBy?(id: string, sessionId: string): void
   /** A picture of the gadget's panel as the user sees it; null when it cannot be shown. */
   capture?(id: string): Promise<{ mime: string; base64: string } | null>
   /** The gadget's own measurement of its layout, at the current size and squeezed narrow. */
@@ -31,13 +35,18 @@ export interface GadgetManagerDeps {
   /** The agent noticed that a gadget would help: put the offer in the conversation. */
   suggest?(sessionId: string, idea: { kind: string; title: string; what: string; why: string }): 'offered' | 'silenced' | 'nowhere'
   /** Hand the user a file as a card in the conversation they are in, as attach_file does. */
-  attach?(path: string, note: string, from: string): Promise<void>
+  attach?(path: string, note: string, from: string, gadgetId: string): Promise<void>
   /** News for the user: a toast, a desktop notification when Prism is out of sight, and the phone's. */
   notify?(title: string, body: string): void
   /** A picture of a web page or HTML file at a given size, drawn off screen. */
   capturePage?(url: string, opts: { width: number; height: number; scale: number; waitMs: number }): Promise<{ mime: string; base64: string }>
   /** Kept encrypted with the user's other secrets, under a name of the gadget's own. */
   secrets?: { get(key: string): string | null; set(key: string, value: string | null): void }
+  /** The user's models, for gadgets that declare models: list them, and run one with live progress. */
+  models?: {
+    list(): GadgetModel[]
+    run(gadget: { id: string; name: string }, req: { model: string; instructions: string; workspace: boolean }, onEvent: (ev: GadgetModelEvent) => void, signal: AbortSignal): Promise<{ ok: boolean; text: string; error?: string }>
+  }
 }
 
 export interface GadgetLayoutReport {
@@ -363,6 +372,11 @@ export class GadgetManager {
 
   /** For the agent's instructions: the gadgets that come with Prism, what each is for, and how to reach them. */
   /** A gadget that comes with Prism which the user has not turned on in this project. */
+  /** Remembers which conversation is working with a gadget, so its messages go back there. */
+  usedBy(id: string, sessionId: string): void {
+    if (this.recs.has(id)) this.deps.usedBy?.(id, sessionId)
+  }
+
   isOff(id: string): boolean {
     return this.recs.get(id)?.info.scope === 'builtin' && !this.turnedOn().has(id)
   }
@@ -584,7 +598,7 @@ export class GadgetManager {
   async call(id: string, method: string, args: Record<string, unknown>): Promise<unknown> {
     const rec = this.recs.get(id)
     if (!rec) throw new Error(`No gadget named ${id}`)
-    if (method === '__host') return this.hostCall(rec, String(args['method'] ?? ''), (args['args'] as Record<string, unknown>) ?? {})
+    if (method === '__host') return this.hostCall(rec, String(args['method'] ?? ''), (args['args'] as Record<string, unknown>) ?? {}, true)
     if (!rec.proc?.alive) await this.start(id)
     if (!rec.proc?.alive) throw new Error(rec.info.error ?? 'this gadget is not running')
     return rec.proc.request('ui/call', { method, args })
@@ -598,8 +612,25 @@ export class GadgetManager {
     return this.deps.inspect ? this.deps.inspect(id) : Promise.resolve(null)
   }
 
-  private async hostCall(rec: Rec, method: string, args: Record<string, unknown>): Promise<unknown> {
+  /** Runs of the user's models that gadgets started, so they can be stopped. */
+  private modelRuns = new Map<string, { gadget: string; stop: AbortController }>()
+
+  /** The user's models changed (a provider added or removed, a list refreshed): gadgets that list them are told. */
+  modelsChanged(): void {
+    for (const [id, rec] of this.recs) {
+      if (!rec.info.permissions?.models) continue
+      this.deps.send(`gadget:event:${id}`, { event: '__models_changed', data: null })
+      rec.proc?.notify('host/event', { event: '__models_changed', data: null })
+    }
+  }
+
+  private async hostCall(rec: Rec, method: string, args: Record<string, unknown>, fromPanel = false): Promise<unknown> {
     const perms = rec.info.permissions ?? {}
+    const needModels = (): NonNullable<GadgetManagerDeps['models']> => {
+      if (!perms.models) throw new Error(`${rec.info.name} did not declare "models": true in gadget.json, so it cannot use the user's models`)
+      if (!this.deps.models) throw new Error('Models cannot be used from here.')
+      return this.deps.models
+    }
     const ws = this.deps.workspace()
     const needWs = (): Workspace => {
       if (!ws) throw new Error('No workspace is open')
@@ -607,8 +638,38 @@ export class GadgetManager {
       return ws
     }
     switch (method) {
+      case 'models.list':
+        return needModels().list()
+      case 'models.run': {
+        const models = needModels()
+        const runId = String(args['runId'] ?? '')
+        const model = String(args['model'] ?? '')
+        const instructions = String(args['instructions'] ?? '')
+        if (!runId || !model || !instructions.trim()) throw new Error('Give a model key and instructions.')
+        const wantsWs = args['workspace'] === 'read' || args['workspace'] === true
+        if (wantsWs && (!perms.workspace || perms.workspace === 'none')) throw new Error(`${rec.info.name} did not declare workspace access in gadget.json, so the model cannot be given the project to read`)
+        // progress goes back to whichever side asked: the panel, or the backend
+        const toBackend = args['from'] === 'backend'
+        const tell = (ev: GadgetModelEvent): void => {
+          const data = { runId, ...ev }
+          if (toBackend) rec.proc?.notify('host/event', { event: '__models', data })
+          else this.deps.send(`gadget:event:${rec.info.id}`, { event: '__models', data })
+        }
+        const stop = new AbortController()
+        this.modelRuns.set(runId, { gadget: rec.info.id, stop })
+        try {
+          return await models.run({ id: rec.info.id, name: rec.info.name }, { model, instructions, workspace: wantsWs }, tell, stop.signal)
+        } finally {
+          this.modelRuns.delete(runId)
+        }
+      }
+      case 'models.cancel': {
+        const r = this.modelRuns.get(String(args['runId'] ?? ''))
+        if (r && r.gadget === rec.info.id) r.stop.abort()
+        return !!r
+      }
       case 'agent.send':
-        await this.deps.agentSend(`[from gadget ${rec.info.name}] ${String(args['text'] ?? '')}`)
+        await this.deps.agentSend(`[from gadget ${rec.info.name}] ${String(args['text'] ?? '')}`, { id: rec.info.id, name: rec.info.name }, fromPanel)
         return true
       case 'ui.toast':
         this.deps.send('gadget:ui', { kind: 'toast', title: String(args['title'] ?? rec.info.name), detail: args['detail'] ? String(args['detail']) : undefined })
@@ -626,7 +687,7 @@ export class GadgetManager {
         if (!this.deps.attach) throw new Error('Files cannot be handed over here.')
         const path = String(args['path'] ?? '')
         if (!path) throw new Error('Say which file.')
-        await this.deps.attach(resolve(ws?.root ?? rec.info.dir, path), String(args['note'] ?? ''), rec.info.name)
+        await this.deps.attach(resolve(ws?.root ?? rec.info.dir, path), String(args['note'] ?? ''), rec.info.name, rec.info.id)
         return true
       }
       case 'ui.notify':
@@ -735,7 +796,10 @@ export class GadgetManager {
         const first = Object.values(a).find((v) => typeof v === 'string') as string | undefined
         return `${gadgetName}: ${t.name}${first ? ` · ${first.slice(0, 60)}` : ''}`
       },
-      execute: (args): Promise<ToolResult> => this.callTool(id, t.name, args)
+      execute: (args, ctx): Promise<ToolResult> => {
+        this.usedBy(id, ctx.background?.rootSessionId ?? ctx.sessionId)
+        return this.callTool(id, t.name, args)
+      }
     }
   }
 

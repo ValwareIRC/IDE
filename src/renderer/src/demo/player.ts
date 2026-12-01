@@ -14,6 +14,7 @@ import { useLayout } from '@/state/layout'
 import { useTerminals } from '@/state/terminals'
 import { useEditor } from '@/state/editor'
 import { awaitSurface, surface, report } from './bus'
+import { allowedHost, clearPage, dismissBanners, docsView, findOnPage, settled, type PageSpot } from './docs'
 import type { Demo, DemoStep } from './script'
 import { enterLikeAHand, findField, findTarget, hoverLikeAHand, pressLikeAHand, setFieldLikeAHand, targetWords, type Target } from './locate'
 
@@ -61,6 +62,8 @@ interface DemoState {
   /** Listen along: each caption is also read aloud. Kept between lessons. */
   listen: boolean
   done: boolean
+  /** Playing by itself, perhaps for a video: no controls on screen, nothing for anyone to press. */
+  unattended: boolean
 }
 
 export const useDemo = create<DemoState>(() => ({
@@ -77,7 +80,8 @@ export const useDemo = create<DemoState>(() => ({
   stepwise: localStorage.getItem(STEPWISE_KEY) !== 'off',
   atStepEnd: false,
   listen: localStorage.getItem(LISTEN_KEY) === 'on',
-  done: false
+  done: false,
+  unattended: false
 }))
 
 /** About 140 words a minute, slower than reading alone, because there is also something to watch. */
@@ -176,7 +180,52 @@ class Pacer {
 let pacer: Pacer | null = null
 let dim: monaco.editor.IEditorDecorationsCollection | null = null
 let stage: string[] = []
-let term: { id: string; off: () => void; seen: string } | null = null
+/** `exits`: the exit code of each command the sandbox's shell finished, in order (see markExits). */
+let term: { id: string; off: () => void; seen: string; exits: number[] } | null = null
+
+/**
+ * A lesson playing by itself for a recording: nobody is watching to press Next, a touch does not
+ * stop it, and the first step that fails ends it, with the reason in its log.
+ */
+interface Solo {
+  sandboxed: boolean
+  t0: number
+  log: LessonStepLog[]
+  /** Takes a picture of the window, when filming. */
+  frame: ((name: string) => Promise<void>) | null
+  /** The step under way, for progress reports. */
+  current: Omit<LessonStepLog, 'endMs' | 'ok' | 'why'> | null
+}
+let solo: Solo | null = null
+
+export interface LessonStepLog {
+  i: number
+  do: DemoStep['do']
+  caption: string | null
+  narrate: string | null
+  startMs: number
+  endMs: number
+  ok: boolean
+  why: string | null
+  /** For a failed step: the last 40 lines the terminal showed, so whoever wrote the lesson can see what went wrong. */
+  output?: string
+}
+
+export interface LessonLog {
+  ok: boolean
+  title: string
+  steps: LessonStepLog[]
+  why: string | null
+  stepFrames?: string[]
+}
+
+/**
+ * The sandbox's shell reports each finished command's exit code with an escape the terminal does not
+ * show (the same kind editors use for shell integration): ESC ] 633 ; D ; code BEL.
+ */
+const EXIT = /\x1b\]633;D;(\d+)\x07/g
+/** Escapes that tell the terminal something rather than draw: its title, links, the exit codes above. */
+const OSC = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g
 
 /** The line a step points at: its text where it is now, else nothing. */
 function lineOf(content: string, anchor: string): number | null {
@@ -266,11 +315,13 @@ async function terminal(p: Pacer): Promise<{ id: string } | null> {
   if (!info) return null
   useTerminals.getState().setActive(info.id)
   const off = prism.terminals.onData(info.id, (data: string) => {
+    if (!term) return
+    for (const m of data.matchAll(EXIT)) term.exits.push(Number(m[1]))
     // what a demo waits for is the words, and a real terminal is full of colour
     // codes: `console.log('line:', 2)` arrives as `line: ` then an escape then `2`
-    if (term) term.seen = (term.seen + data).replace(ANSI, '').slice(-8000)
+    term.seen = (term.seen + data).replace(OSC, '').replace(ANSI, '').slice(-8000)
   })
-  term = { id: info.id, off, seen: '' }
+  term = { id: info.id, off, seen: '', exits: [] }
   await p.wait(300, 150)
   return term
 }
@@ -319,6 +370,145 @@ async function typeInto(file: string, after: string, text: string, p: Pacer, nea
     await p.wait(chunk.includes('\n') ? 150 : 58)
   }
   report({ surface: 'editor', what: 'typed', detail: file })
+}
+
+/** What browser.copy last copied, for a terminal step with `paste`. */
+let copied: string | null = null
+
+/** The sites the playing lesson may show. */
+function docsOf(): string[] {
+  return useDemo.getState().demo?.docs ?? []
+}
+
+/** Lights up a spot on the docs page and glides the pointer to it. */
+async function showSpot(spot: PageSpot, p: Pacer): Promise<void> {
+  useDemo.setState({ focus: { x: spot.x - 8, y: spot.y - 6, w: spot.w + 16, h: spot.h + 12 }, pointer: { x: spot.x + Math.min(24, spot.w / 2), y: spot.y + spot.h / 2, press: false } })
+  await p.wait(900, 450)
+}
+
+async function browserStep(st: Extract<DemoStep, { do: `browser.${string}` }>, p: Pacer): Promise<void> {
+  const docs = docsOf()
+  const onDocs = (u: string): boolean => allowedHost(u, docs)
+  switch (st.do) {
+    case 'browser.open': {
+      if (!onDocs(st.url)) throw new Error(`${st.url} is not one of this lesson's documentation sites (docs: ${docs.join(', ') || 'none'})`)
+      await clearPage(docsView())
+      useLayout.getState().openBrowser(st.url)
+      const wv = await settled(45_000, onDocs)
+      await dismissBanners(wv)
+      useDemo.setState({ focus: rectOf(wv, 0), pointer: null })
+      await p.wait(1200, 600)
+      return
+    }
+    case 'browser.find':
+    case 'browser.copy': {
+      const wv = await settled(20_000, onDocs)
+      await dismissBanners(wv)
+      const spot = await findOnPage(wv, st.text, st.nth ?? 0, { badge: st.do === 'browser.copy' ? 'Copied' : undefined })
+      if (!spot) throw new Error(`“${st.text.slice(0, 80)}” is not on ${wv.getURL()}${st.nth ? ` (looked for match ${st.nth + 1})` : ''}`)
+      await showSpot(spot, p)
+      if (st.do === 'browser.copy') {
+        copied = st.text
+        press()
+        await p.wait(220, 160)
+        release()
+        await p.wait(700, 400)
+      }
+      return
+    }
+    case 'browser.click': {
+      const wv = await settled(20_000, onDocs)
+      await dismissBanners(wv)
+      const spot = await findOnPage(wv, st.text, st.nth ?? 0, { link: true })
+      if (!spot) throw new Error(`there is no link “${st.text.slice(0, 80)}” on ${wv.getURL()}`)
+      if (!spot.href || !onDocs(spot.href)) throw new Error(`the link “${st.text.slice(0, 80)}” leads to ${spot.href ?? 'nowhere'}, which is not one of this lesson's documentation sites`)
+      await showSpot(spot, p)
+      press()
+      await p.wait(220, 160)
+      release()
+      const before = wv.getURL()
+      await clearPage(wv)
+      void wv.loadURL(spot.href).catch(() => {})
+      await settled(45_000, (u) => onDocs(u) && u !== before)
+      await dismissBanners(wv)
+      useDemo.setState({ focus: rectOf(wv, 0), pointer: null })
+      await p.wait(900, 450)
+      return
+    }
+    case 'browser.back': {
+      const wv = await settled(20_000)
+      if (!wv.canGoBack()) throw new Error('there is no page before this one to go back to')
+      const before = wv.getURL()
+      await clearPage(wv)
+      wv.goBack()
+      await settled(45_000, (u) => u !== before)
+      await p.wait(800, 400)
+      return
+    }
+  }
+}
+
+/** How long one command in a sandbox may run before the lesson gives up on it. */
+const COMMAND_LIMIT_MS = 30 * 60_000
+
+/** Selects text in a file and types over it, as a person changing a value does. */
+async function replaceIn(st: Extract<DemoStep, { do: 'replace' }>, p: Pacer): Promise<void> {
+  let text = st.with
+  if (st.fromOutput) {
+    let found: string[]
+    try {
+      found = [...(term?.seen ?? '').matchAll(new RegExp(st.fromOutput.pattern, 'g'))].map((m) => m[1] ?? m[0])
+    } catch (e) {
+      throw new Error(`fromOutput's pattern is not a valid pattern: ${e instanceof Error ? e.message : e}`)
+    }
+    if (!found.length) throw new Error(`the last command's output has nothing matching ${st.fromOutput.pattern}`)
+    text = text.replace(/\$(\d+)/g, (all, n: string) => found[Number(n) - 1] ?? all)
+  }
+  useLayout.getState().openEditor(st.file)
+  const ed = await editorOf(st.file, p)
+  const model = ed?.getModel()
+  if (!ed || !model) throw new Error(`${st.file} would not open in the editor`)
+  const content = model.getValue()
+  const from = content.indexOf(st.find)
+  if (from < 0) throw new Error(`"${st.find.slice(0, 50)}" is not in ${st.file}`)
+  let to = from + st.find.length
+  if (st.through !== undefined) {
+    const end = content.indexOf(st.through, to)
+    if (end < 0) throw new Error(`"${st.through.slice(0, 50)}" does not come after "${st.find.slice(0, 50)}" in ${st.file}`)
+    to = end + st.through.length
+  }
+  const a = model.getPositionAt(from)
+  const b = model.getPositionAt(to)
+  ed.focus()
+  ed.revealRangeInCenterIfOutsideViewport(new monaco.Range(a.lineNumber, a.column, b.lineNumber, b.column))
+  spotlight(ed, a.lineNumber, b.lineNumber)
+  focusLines(ed, a.lineNumber, b.lineNumber)
+  // the selection is seen before it is typed over, as when a person drags across it
+  ed.setSelection(new monaco.Range(a.lineNumber, a.column, b.lineNumber, b.column))
+  await p.wait(700, 350)
+  model.applyEdits([{ range: new monaco.Range(a.lineNumber, a.column, b.lineNumber, b.column), text: '' }])
+  let offset = from
+  const put = (s: string): void => {
+    const pos = model.getPositionAt(offset)
+    model.applyEdits([{ range: new monaco.Range(pos.lineNumber, pos.column, pos.lineNumber, pos.column), text: s }])
+    offset += s.length
+    const now = model.getPositionAt(offset)
+    ed.setPosition(now)
+    ed.revealPositionInCenterIfOutsideViewport(now)
+  }
+  const chunks = text.match(/\s+|\S+/g) ?? []
+  for (const [i, chunk] of chunks.entries()) {
+    if (p.cancelled) return
+    if (p.skip) {
+      put(chunks.slice(i).join(''))
+      break
+    }
+    put(chunk)
+    await p.wait(chunk.includes('\n') ? 150 : 58)
+  }
+  await p.wait(300)
+  clearDim()
+  report({ surface: 'editor', what: 'typed', detail: st.file })
 }
 
 async function perform(st: DemoStep, p: Pacer): Promise<void> {
@@ -438,19 +628,51 @@ async function perform(st: DemoStep, p: Pacer): Promise<void> {
       const t = await terminal(p)
       if (!t) throw new Error('there is no terminal to type into')
       useDemo.setState({ focus: rectOf(document.querySelector('.xterm')?.closest('.dv-groupview, .terminal-panel') ?? document.querySelector('.xterm'), 4) })
-      for (const ch of st.command) {
+      if (st.paste && !copied) throw new Error('there is nothing copied to paste: a browser.copy step has to come first')
+      const command = st.paste ? copied! : (st.command ?? '')
+      if (!command) throw new Error('the step has no command to run')
+      for (const ch of command) {
         if (p.cancelled) return
         if (p.skip) break
         prism.terminals.write(t.id, ch)
         await p.wait(52)
       }
-      if (p.skip) prism.terminals.write(t.id, st.command)
+      if (p.skip) prism.terminals.write(t.id, command)
       await p.wait(260)
       if (term) term.seen = ''
+      const before = term?.exits.length ?? 0
       prism.terminals.write(t.id, '\r')
-      report({ surface: 'terminal', what: 'ran', detail: st.command })
+      report({ surface: 'terminal', what: 'ran', detail: command })
+      // in a sandbox the shell says when the command has finished and how: the step lasts as long as
+      // the command, and a failed command fails the lesson, as a recording must not show it working
+      if (solo?.sandboxed) {
+        useDemo.setState({ waiting: 'waiting for the command to finish' })
+        try {
+          const until = Date.now() + COMMAND_LIMIT_MS
+          while ((term?.exits.length ?? 0) <= before) {
+            if (p.cancelled) return
+            if (Date.now() > until) throw new Error(`the command was still running after ${COMMAND_LIMIT_MS / 60_000} minutes`)
+            await new Promise((r) => setTimeout(r, 150))
+          }
+          const code = term!.exits[before]!
+          if (code !== 0) throw new Error(`the command failed (exit code ${code})`)
+        } finally {
+          useDemo.setState({ waiting: null })
+        }
+      }
       return
     }
+
+    case 'replace':
+      await replaceIn(st, p)
+      return
+
+    case 'browser.open':
+    case 'browser.find':
+    case 'browser.click':
+    case 'browser.back':
+    case 'browser.copy':
+      return browserStep(st, p)
 
     case 'await.output': {
       // real work: the speed slider has no say here
@@ -645,7 +867,7 @@ async function perform(st: DemoStep, p: Pacer): Promise<void> {
 }
 
 /** Steps that do something real; catching up to an earlier step never runs them again. */
-const REAL = new Set<DemoStep['do']>(['terminal', 'await.output', 'agent.ask', 'agent.wait'])
+const REAL = new Set<DemoStep['do']>(['terminal', 'await.output', 'agent.ask', 'agent.wait', 'browser.open', 'browser.click', 'browser.back'])
 
 /** Set while a step is done and the lesson waits for Next. */
 let toNext: (() => void) | null = null
@@ -722,25 +944,37 @@ async function run(demo: Demo, from = 0): Promise<void> {
     const tag = targetOf(st)
     const recorded = st.do === 'click' || st.do === 'hover' ? st.target : st.do === 'point' ? st.target : undefined
     const lit = st.do === 'fill' ? rectOf(findField(st.target)) : recorded ? rectOf(findTarget(recorded)) : tag ? rectOf(document.querySelector(`[data-demo="${tag}"]`)) : null
-    useDemo.setState({ step: i, caption: st.say ?? '', atStepEnd: false, focus: lit })
+    const startMs = solo ? Date.now() - solo.t0 : 0
+    if (solo) solo.current = { i, do: st.do, caption: st.say ?? null, narrate: st.narrate ?? null, startMs }
+    if (solo?.frame) void solo.frame(`step-${i}`).catch(() => {})
+    useDemo.setState({ step: i, caption: demo.captions === false ? '' : (st.say ?? ''), atStepEnd: false, focus: lit })
     // Say it before showing it, with the light already on what it is about. A step
     // that only speaks has nothing else holding the words on screen, so it keeps a
     // floor the speed cannot go under.
     if (st.say) {
       const read = readingTime(st.say)
-      await Promise.all([p.wait(read * (st.do === 'say' ? 1 : 0.6), st.do === 'say' ? read * 0.5 : 900), sayAloud(st.say)])
+      await Promise.all([p.wait(read * (st.do === 'say' ? 1 : 0.6), st.do === 'say' ? read * 0.5 : 900), solo ? Promise.resolve() : sayAloud(st.say)])
     }
     if (p.cancelled) return
+    const logged = (ok: boolean, why: string | null): void => {
+      const output = !ok && term ? term.seen.replace(/\r/g, '').trimEnd().split('\n').slice(-40).join('\n') : undefined
+      solo?.log.push({ i, do: st.do, caption: st.say ?? null, narrate: st.narrate ?? null, startMs, endMs: Date.now() - solo.t0, ok, why, ...(output ? { output } : {}) })
+    }
     try {
       await perform(st, p)
     } catch (e) {
+      if (solo) {
+        logged(false, e instanceof Error ? e.message : String(e))
+        return
+      }
       toastError(e, 'The lesson stopped here')
       useDemo.setState({ paused: true, interrupted: false })
       return
     }
     if (p.cancelled) return
+    logged(true, null)
     // a step with nothing to read carries straight on: holding there would leave you waiting on nothing
-    if (useDemo.getState().stepwise && st.say && i < demo.steps.length - 1) await holdForNext(p)
+    if (!solo && useDemo.getState().stepwise && st.say && i < demo.steps.length - 1) await holdForNext(p)
     else await p.wait(900, 500)
   }
   useDemo.setState({ done: true, pointer: null, focus: null, atStepEnd: false, caption: 'That is the end of the lesson.' })
@@ -772,6 +1006,37 @@ export function playDemo(demo: Demo): void {
     }
     await run(demo)
   })()
+}
+
+/**
+ * Plays a lesson by itself, start to end, at the speed it was written, and says how each step went.
+ * `sandboxed`: the terminal is a sandbox's shell that reports how each command ended.
+ */
+export async function playUnattended(demo: Demo, sandboxed: boolean, filming?: { t0: number; frame(name: string): Promise<void> }): Promise<LessonLog> {
+  stopDemo()
+  document.body.classList.add('demo-playing')
+  const me: Solo = { sandboxed, t0: filming?.t0 ?? Date.now(), log: [], current: null, frame: filming?.frame ?? null }
+  solo = me
+  // how far it has got, every few seconds: a run stopped from outside, or out of time, still says where it was
+  const tell = (): void => {
+    const output = term ? term.seen.replace(/\r/g, '').trimEnd().split('\n').slice(-40).join('\n') : undefined
+    const current = me.current && me.current.i >= me.log.length ? { ...me.current, ...(output ? { output } : {}) } : null
+    void prism.lessonRun.progress({ steps: me.log, current, at: Date.now() - me.t0 }).catch(() => {})
+  }
+  const telling = setInterval(tell, 3000)
+  useDemo.setState({ demo, step: 0, caption: '', paused: false, interrupted: false, pointer: null, focus: null, waiting: null, atStepEnd: false, done: false, speed: 1, unattended: true })
+  try {
+    await layStage(demo)
+    await run(demo)
+  } catch (e) {
+    me.log.push({ i: me.log.length, do: demo.steps[me.log.length]?.do ?? 'say', caption: null, narrate: null, startMs: Date.now() - me.t0, endMs: Date.now() - me.t0, ok: false, why: e instanceof Error ? e.message : String(e) })
+  } finally {
+    clearInterval(telling)
+    solo = null
+  }
+  const failed = me.log.find((s) => !s.ok)
+  const finished = !failed && me.log.length === demo.steps.length
+  return { ok: finished, title: demo.title, steps: me.log, why: failed?.why ?? (finished ? null : 'the lesson stopped before its last step'), ...(filming ? { stepFrames: me.log.map((s) => `step-${s.i}.png`) } : {}) }
 }
 
 /** Plays step `index` again from its start: earlier steps are caught up on, the files put back first. */
@@ -857,6 +1122,8 @@ export function stopDemo(): void {
 
 /** Hold where we are. `yours` means you touched something rather than pressing pause. */
 export function pauseDemo(yours = false): void {
+  // nobody is meant to be touching a lesson that plays by itself, and a stray touch must not spoil a recording
+  if (solo && yours) return
   if (useDemo.getState().paused) return
   useDemo.setState({ paused: true, interrupted: yours, pointer: null })
   void quiet()

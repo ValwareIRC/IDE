@@ -1422,3 +1422,67 @@ textarea.input {
 .sb-pair .clickable:hover {
   text-decoration: underline;
 }
+
+/* on Valerie's OS its design draws the window frame; this bar is then a toolbar inside it, not something to drag */
+.titlebar.os-framed { -webkit-app-region: no-drag; }
+.titlebar.os-framed .tb-right { min-width: 0; }
+
+/* ---- Prism's messages, in the status bar */
+.sb-notice-live {
+  display: inline-flex;
+  flex: 0 1 auto;
+  min-width: 0;
+  height: 100%;
+}
+.sb-notice {
+  min-width: 0;
+  max-width: 100%;
+  color: var(--text-2);
+}
+.sb-notice.error,
+.sb-bell.error {
+  color: var(--rose);
+}
+.statusbar > .sb-item {
+  flex-shrink: 0;
+}
+.notice-list {
+  right: 8px;
+  bottom: calc(var(--statusbar-h) + 6px);
+  width: min(400px, calc(100vw - 16px));
+  max-width: none;
+  padding: 8px;
+}
+.notice-head {
+  display: flex;
+  align-items: center;
+  padding: 0 4px 6px;
+}
+.notice-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 6px 4px;
+  border-top: 1px solid var(--line);
+  font-size: var(--fs-sm);
+}
+.notice-row > svg {
+  margin-top: 3px;
+  flex-shrink: 0;
+}
+.notice-row > .grow {
+  min-width: 0;
+}
+.notice-title {
+  display: flex;
+  gap: 8px;
+  color: var(--text);
+}
+.notice-title .faint {
+  flex-shrink: 0;
+}
+.notice-detail {
+  margin-top: 2px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

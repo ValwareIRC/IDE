@@ -765,10 +765,49 @@ html.mobile .hud-v {
   animation: fade-up var(--t-med) var(--ease);
 }
 
-.q-option {
+.q-how {
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+  margin-bottom: 2px;
+}
+
+.q-words {
   display: flex;
   flex-direction: column;
   gap: 2px;
+  min-width: 0;
+}
+
+/* a round mark for pick one, a square box for pick several, as everywhere else people meet them */
+.q-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 14px;
+  height: 14px;
+  margin-top: 2px;
+  border: 1.5px solid var(--text-3);
+  color: var(--on-accent);
+}
+.q-mark.one {
+  border-radius: 50%;
+}
+.q-mark.many {
+  border-radius: 3px;
+}
+.q-option:hover .q-mark {
+  border-color: var(--accent);
+}
+.q-option.on .q-mark {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
+.q-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
   padding: 7px 10px;
   border-radius: var(--r-sm);
   border: 1px solid var(--line);
@@ -3145,7 +3184,7 @@ html.mobile .budget-pop {
   left: 12px;
   right: 12px;
   width: auto;
-  z-index: 60;
+  z-index: 200;
 }
 
 /* The face in a call (CallFace.tsx): a small circle in the call bar whose ring takes the
@@ -3214,4 +3253,401 @@ html.mobile .call-face.big {
   flex-direction: column;
   gap: 8px;
   line-height: 1.5;
+}
+
+/* ---- threads on parts of an answer */
+::highlight(prism-thread) {
+  background-color: color-mix(in srgb, var(--violet) 22%, transparent);
+  text-decoration: underline dotted color-mix(in srgb, var(--violet) 70%, transparent);
+  text-underline-offset: 3px;
+}
+.thread-bubble {
+  position: fixed;
+  z-index: 200;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: var(--glass-strong);
+  backdrop-filter: var(--blur);
+  color: var(--text);
+  font-size: var(--fs-sm);
+  box-shadow: var(--shadow-2);
+  animation: fade-up var(--t-med) var(--ease);
+  cursor: pointer;
+}
+.thread-bubble:hover {
+  border-color: var(--violet);
+}
+html.mobile .thread-bubble {
+  padding: 9px 14px;
+  font-size: var(--fs-md, 14px);
+}
+.thread-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+.thread-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--violet) 8%, transparent);
+  color: var(--text-2);
+  font-size: var(--fs-xs, 11px);
+  cursor: pointer;
+}
+.thread-chip:hover,
+.thread-chip.on {
+  border-color: var(--violet);
+  color: var(--text);
+}
+.thread-under {
+  margin: 8px 0 4px 10px;
+  padding: 8px 0 0 12px;
+  border-left: 2px solid color-mix(in srgb, var(--violet) 55%, transparent);
+}
+.thread-under-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-sm);
+  color: var(--text-2);
+  margin-bottom: 6px;
+}
+.thread-msg {
+  padding: 4px 0;
+}
+.thread-msg.you {
+  padding: 6px 10px;
+  margin: 4px 0;
+  border-radius: var(--r-md, 8px);
+  background: rgb(from var(--tint) r g b / 0.05);
+}
+.thread-msg.working {
+  color: var(--text-2);
+}
+.thread-composer {
+  margin: 6px 0 4px;
+}
+
+/* ---- A2UI surfaces, drawn with Prism's controls (panels/agent/A2uiCatalog.tsx) */
+.prism-a2ui {
+  display: block;
+  margin: 6px 0;
+  color: var(--text);
+  font-size: var(--fs-sm);
+  overflow-x: auto;
+}
+.prism-a2ui [class*='pa-'],
+.prism-a2ui a2ui-surface {
+  box-sizing: border-box;
+}
+.pa-card {
+  padding: 10px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-md);
+  background: rgb(from var(--tint) r g b / 0.03);
+}
+.pa-line {
+  display: flex;
+  gap: 7px;
+  min-width: 0;
+}
+.pa-text {
+  color: var(--text);
+  font-size: var(--fs-sm);
+  line-height: 1.5;
+}
+.pa-text.caption {
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+}
+.pa-text .md > :first-child {
+  margin-top: 0;
+}
+.pa-text .md > :last-child {
+  margin-bottom: 0;
+}
+.pa-icon {
+  display: block;
+  flex: none;
+  color: var(--accent);
+}
+.pa-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.pa-field > label,
+.pa-label {
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+}
+.pa-field .input {
+  width: 100%;
+}
+.pa-field textarea.input {
+  height: auto;
+  resize: vertical;
+}
+.input.pa-bad {
+  border-color: var(--rose);
+}
+.pa-error {
+  color: var(--rose);
+  font-size: var(--fs-xs);
+}
+.pa-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+.pa-button :is(.pa-text, .pa-icon) {
+  color: inherit;
+  font-size: inherit;
+  line-height: inherit;
+}
+.pa-button .md p {
+  margin: 0;
+}
+.pa-options {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.pa-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.pa-chip {
+  padding: 2px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-pill);
+  color: var(--text-2);
+  font-size: var(--fs-xs);
+  transition: border-color var(--t-fast), background var(--t-fast), color var(--t-fast);
+}
+.pa-chip:hover {
+  border-color: color-mix(in srgb, var(--accent) 50%, transparent);
+  color: var(--text);
+}
+.pa-chip.on {
+  border-color: color-mix(in srgb, var(--accent) 60%, transparent);
+  background: var(--accent-12);
+  color: var(--text);
+}
+.pa-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  width: fit-content;
+  color: var(--text);
+  font-size: var(--fs-sm);
+  text-align: left;
+}
+.pa-check:hover .q-mark {
+  border-color: var(--accent);
+}
+.q-mark.pa-on {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+.pa-slider-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+.pa-value {
+  color: var(--text);
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+}
+.pa-slider {
+  width: 100%;
+  accent-color: var(--accent);
+}
+.pa-divider {
+  height: 1px;
+  margin: 2px 0;
+  background: var(--line);
+}
+.pa-divider.vertical {
+  width: 1px;
+  height: auto;
+  min-height: 16px;
+  align-self: stretch;
+  margin: 0 2px;
+}
+.pa-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.pa-list.across {
+  flex-direction: row;
+  overflow-x: auto;
+}
+.pa-tabbar {
+  display: flex;
+  gap: 2px;
+  margin-bottom: 7px;
+  border-bottom: 1px solid var(--line);
+  overflow-x: auto;
+}
+.pa-tab {
+  padding: 3px 9px;
+  border-bottom: 2px solid transparent;
+  color: var(--text-3);
+  font-size: var(--fs-sm);
+  white-space: nowrap;
+}
+.pa-tab:hover {
+  color: var(--text);
+}
+.pa-tab.on {
+  border-bottom-color: var(--accent);
+  color: var(--text);
+}
+.pa-image {
+  display: block;
+  max-width: 100%;
+  border-radius: var(--r-sm);
+}
+.pa-image.icon {
+  width: 24px;
+  height: 24px;
+}
+.pa-image.avatar {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+}
+.pa-image.smallFeature {
+  width: 100px;
+  height: 75px;
+}
+.pa-image.mediumFeature {
+  width: 220px;
+  height: 140px;
+}
+.pa-image.largeFeature {
+  width: 100%;
+  height: 220px;
+}
+.pa-image.header {
+  width: 100%;
+  height: 120px;
+}
+.pa-media {
+  display: block;
+  width: 100%;
+  max-height: 280px;
+  border-radius: var(--r-sm);
+}
+.pa-trigger {
+  display: inline-block;
+}
+.pa-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 210;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgb(from var(--shade) r g b / 0.45);
+}
+.pa-modal {
+  position: relative;
+  width: min(460px, 100%);
+  max-height: 80vh;
+  overflow: auto;
+  padding: 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-md);
+  background: var(--glass-strong);
+  backdrop-filter: var(--blur);
+  box-shadow: var(--shadow-2);
+  color: var(--text);
+  font-size: var(--fs-sm);
+  outline: none;
+}
+.pa-close {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+}
+html.mobile .pa-button,
+html.mobile .pa-chip,
+html.mobile .pa-tab {
+  min-height: 34px;
+}
+html.mobile .pa-check {
+  min-height: 32px;
+}
+.a2ui-chosen {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  margin: 2px 0 6px;
+  color: var(--text-3);
+  font-size: var(--fs-xs);
+}
+.a2ui-trouble {
+  margin-top: 6px;
+  color: var(--rose);
+  font-size: var(--fs-sm);
+}
+
+/* On the computer these sit in a narrow, dense panel, so A2UI's page-sized spacing and stacked
+   question options are tightened. The phone keeps the larger sizes, which are easier to tap. */
+html:not(.mobile) .question {
+  gap: 5px;
+  padding: 8px 10px;
+}
+html:not(.mobile) .q-how {
+  margin-bottom: 0;
+}
+html:not(.mobile) .q-option {
+  align-items: center;
+  gap: 7px;
+  padding: 3px 8px;
+}
+html:not(.mobile) .q-mark {
+  width: 12px;
+  height: 12px;
+  margin-top: 0;
+}
+html:not(.mobile) .q-words {
+  flex-direction: row;
+  align-items: baseline;
+  gap: 8px;
+  overflow: hidden;
+  white-space: nowrap;
+}
+html:not(.mobile) .q-words > :first-child {
+  flex: none;
+}
+html:not(.mobile) .q-words .d {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pa-text .md,
+.pa-text .md p {
+  color: inherit;
+  font-size: inherit;
+  line-height: inherit;
 }

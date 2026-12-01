@@ -1,4 +1,4 @@
-import type { TranscriptItem } from '@shared/types'
+import type { TranscriptItem, TodoItem } from '@shared/types'
 import type { ToolItem, ToolCall, AgentEvent, ApprovalDecision, ApprovalRequest, PermissionMode, PermissionRule, PlanDecision, PlanRequest, QuestionRequest, ReviewDecision, ReviewRequest, SendOptions, Session, SlashCommand, ContextReport, GadgetIdea, GitOpResult, ReviewFile, AssistantItem, CompareEvent, ModelRef, SystemItem, UserItem } from '@shared/types'
 import { CH } from '@shared/ipc'
 import { compactSession, costOf, generateTitle, runTurn, type EngineDeps, type RunInput, type RunOutcome } from '@core/agent/engine'
@@ -12,7 +12,7 @@ import { contextReport, readPins } from '@core/agent/contextReport'
 import { buildSystemPrompt } from '@core/agent/prompt'
 import { buildTools } from '@core/agent/tools'
 import { settingsThemeHost } from '@core/agent/tools/theme'
-import { shellLabelFor } from '@core/agent/tools/shell'
+import { createShellTools, shellLabelFor } from '@core/agent/tools/shell'
 import type { Services } from './services'
 import { Workspace } from '@core/fs/workspace'
 import { createWorktree, integrateWorktree, removeWorktree, worktreeChanges } from '@core/git/worktree'
@@ -29,6 +29,12 @@ import { attachFileTool } from '@core/agent/tools/attach'
 import { todoTool } from '@core/agent/tools/misc'
 import { gestureTool } from '@core/agent/tools/gesture'
 import { createOpenProjectTool, createTabsLookTool } from '@core/agent/tools/window'
+import { createSessionTools } from '@core/agent/background'
+import { personaSection } from '@core/companion/persona'
+import { roomAnswered, roomQuestion } from './rooms'
+import { isChatModel } from '@core/models/known'
+import { getAdapter } from '@core/providers'
+import type { GadgetModel, GadgetModelEvent } from '@shared/gadgets'
 import { decisionRecordTool, decisionsLookTool, sessionOf, setDecisionTitles } from '@core/agent/tools/decisions'
 import { record as recordDecision, type Decision } from '@core/decisions/ledger'
 import { BITEBACK_NOTE, bitebackOn } from '@core/biteback/biteback'
@@ -37,6 +43,10 @@ import { callNote } from '@core/agent/calls'
 import { findReferencesTool, renameSymbolTool } from '@core/agent/tools/refactor'
 import { createBrowserTools } from '@core/agent/tools/browser'
 import { createScratchTool } from '@core/agent/tools/scratch'
+import { createA2uiTools } from '@core/agent/tools/a2ui'
+import { createLessonTools, type LessonHost } from '@core/agent/tools/lessons'
+import { playLesson } from './lessonRun'
+import { writeLesson } from '@core/lessons/lessons'
 import { createUseSkillTool } from '@core/agent/tools/skills'
 import { createImpactTool } from '@core/agent/tools/impact'
 import { findBreakingCommitTool } from '@core/agent/tools/bisect'
@@ -49,12 +59,17 @@ import type { AgentTool } from '@core/agent/tools'
 import { estimateTokens } from '@core/tokens'
 import { HistoryRecorder } from '@core/history/recorder'
 import { deferOutsideTools } from '@core/agent/tools/deferred'
-import { basename, join } from 'node:path'
+import { basename, isAbsolute, join } from 'node:path'
+import { claim, releaseAll } from './claims'
+import { claudeRuns } from './procwatch'
 import { Background } from './background-host'
 import { stopAllHelpers, stopHelper } from '@core/agent/helpers'
 import { killJob } from '@core/agent/tools/shell'
 import { checkCall, difficulty, reviewChanges } from './assist'
 import { DEFAULT_SETTINGS } from '@core/store/settings'
+
+/** All a gadget's model run may do with the project (prism.models.run with workspace 'read'): read and search it. */
+const GADGET_READ_TOOLS = ['read_file', 'list_dir', 'glob', 'grep', 'find_references']
 
 /** Files whose change can change how a web page looks. */
 const WEB_FILE = /\.(html?|css|scss|sass|less|styl|[cm]?[jt]sx?|vue|svelte|astro|mdx|svg)$/i
@@ -85,6 +100,10 @@ interface Run {
 const QUICK_PARENT = 'quick-ask'
 /** A session cut off longer ago than this is not picked up again by itself. */
 const RESUME_WITHIN_MS = 12 * 3600_000
+/** How long a conversation that used a gadget goes on hearing from it; each message renews this. */
+const GADGET_OWNER_MS = 3 * 24 * 3600_000
+/** A conversation quiet for longer than this is finished with, and nothing outside it wakes it. */
+const IN_USE_MS = 12 * 3600_000
 /** Automatic restarts in a row before Prism stops picking a session up by itself. */
 const RESUME_LIMIT = 2
 
@@ -111,6 +130,8 @@ function conversationDigest(items: TranscriptItem[], files: string[], title: str
 
 export class AgentHost {
   private runs = new Map<string, Run>()
+  /** Sessions a Claude Agent model is carrying on for one request, and the model to go back to after. */
+  private restoreModel = new Map<string, ModelRef | null>()
   /** Where approvals and questions from background helpers wait while their lead session is idle. */
   private idleRuns = new Map<string, Run>()
   readonly history: HistoryRecorder
@@ -130,7 +151,24 @@ export class AgentHost {
       wake: async (id, notices) => {
         await this.send(id, notices.map((n) => n.text).join('\n\n'), {}, undefined, true, notices)
       },
-      desktop: (id, title, body) => s.send(CH.Notice, { sessionId: id, title, body })
+      desktop: (id, title, body) => s.send(CH.Notice, { sessionId: id, title, body }),
+      elsewhere: () =>
+        s.host
+          .workbenches()
+          .filter((b) => b !== s && b.workspace)
+          .map((b) => ({ root: b.workspace!.root, status: (id: string) => b.agent.status(id), doing: (id: string) => b.agent.doing(id) })),
+      doing: (id) => this.doing(id),
+      nudge: (id, item) => {
+        const run = this.runs.get(id)
+        if (!run?.external || !run.claude?.steer(item.text)) return false
+        this.s.repo.appendItem(id, item)
+        this.emit(id, { type: 'item', item })
+        return true
+      },
+      peer: (id) => {
+        const there = s.host.bySession(id)
+        return there && there !== s ? there.agent.background : null
+      }
     })
   }
 
@@ -210,8 +248,8 @@ export class AgentHost {
   }
 
   /** The user cancelled something from the list in the session header. */
-  cancelBackground(sessionId: string, kind: 'job' | 'timer' | 'helper', id: string): boolean {
-    const ok = kind === 'job' ? killJob(id) : kind === 'timer' ? this.background.timers.cancel(sessionId, id) : stopHelper(sessionId, id)
+  cancelBackground(sessionId: string, kind: 'job' | 'timer' | 'helper' | 'link', id: string): boolean {
+    const ok = kind === 'job' ? killJob(id) : kind === 'timer' ? this.background.timers.cancel(sessionId, id) : kind === 'link' ? this.background.sessions.disconnect(sessionId, id, 'user') : stopHelper(sessionId, id)
     this.background.changed(sessionId)
     return ok
   }
@@ -219,6 +257,8 @@ export class AgentHost {
   /** A deleted session takes its helpers and timers with it. */
   forget(sessionId: string): void {
     stopAllHelpers(sessionId)
+    this.now.delete(sessionId)
+    releaseAll(sessionId)
     this.idleRuns.delete(sessionId)
     closeClaude(sessionId)
   }
@@ -233,7 +273,53 @@ export class AgentHost {
     return () => this.turnEndListeners.delete(cb)
   }
 
+  /** What each session is doing, from what it does: its plan, the step it is on, files it writes (for doing()). */
+  private now = new Map<string, { plan: TodoItem[]; tool: string | null; files: Map<string, number> }>()
+
+  private noteDoing(sessionId: string, ev: AgentEvent): void {
+    if ('agent' in ev && ev.agent) return
+    const n = this.now.get(sessionId) ?? { plan: [], tool: null, files: new Map<string, number>() }
+    this.now.set(sessionId, n)
+    if (ev.type === 'todos') n.plan = ev.todos
+    else if (ev.type === 'tool-start') {
+      const first = Object.values(ev.call.args).find((v) => typeof v === 'string') as string | undefined
+      n.tool = `${ev.call.name.replace(/^mcp__[^_]+__/, '')}${first ? ` ${first.replace(/\s+/g, ' ').slice(0, 80)}` : ''}`
+    } else if (ev.type === 'run-end') n.tool = null
+    else if (ev.type === 'file-touched' && ev.op !== 'read') n.files.set(ev.path, Date.now())
+  }
+
+  /**
+   * One line on what a session is doing, for other agents (list_sessions): what it waits on the user
+   * for, the step of its plan, the command or edit under way, the files it is writing. No model is asked.
+   */
+  doing(sessionId: string): string {
+    const n = this.now.get(sessionId)
+    const run = this.runs.get(sessionId)
+    const parts: string[] = []
+    const w = run?.waiting
+    const q = w ? [...w.questions.values()][0] : undefined
+    const a = w ? [...w.approvals.values()][0] : undefined
+    if (q) parts.push(`waiting for the user to answer: ${q.question.slice(0, 120)}`)
+    else if (a) parts.push(`waiting for the user's OK: ${a.summary.slice(0, 120)}`)
+    else if (w?.plans.size) parts.push('waiting for the user to look at its plan')
+    else if (w?.reviews.size) parts.push('waiting for the user to look at its changes')
+    const plan = n?.plan ?? []
+    if (plan.length) {
+      const at = plan.findIndex((t) => t.status === 'active')
+      const done = plan.filter((t) => t.status === 'done').length
+      if (at >= 0) parts.push(`step ${at + 1} of ${plan.length}: ${plan[at]!.text}`)
+      else if (done === plan.length) parts.push(`finished its plan of ${plan.length} steps`)
+      else if (done) parts.push(`${done} of ${plan.length} steps done, next: ${plan.find((t) => t.status === 'pending')?.text ?? ''}`)
+    }
+    if (run && n?.tool) parts.push(`now: ${n.tool}`)
+    const recent = [...(n?.files ?? new Map<string, number>()).entries()].filter(([, at]) => Date.now() - at < 15 * 60_000).map(([p]) => p.split('/').pop())
+    if (recent.length) parts.push(`editing ${recent.slice(0, 4).join(', ')}${recent.length > 4 ? ` and ${recent.length - 4} more` : ''}`)
+    return parts.join('; ')
+  }
+
   private emit(sessionId: string, ev: AgentEvent): void {
+    this.taps.get(sessionId)?.(ev)
+    this.noteDoing(sessionId, ev)
     if (ev.type === 'run-end' && !('agent' in ev && ev.agent)) this.lastEnd.set(sessionId, ev.reason)
     if (ev.type === 'file-touched' && ev.op !== 'read') {
       this.runs.get(sessionId)?.changed.add(ev.path)
@@ -417,6 +503,7 @@ export class AgentHost {
         tabs: () => this.s.tabs()
       }),
       scratch: () => this.s.scratch,
+      lessons: () => this.lessonHost,
       skills: () => this.s.skills(),
       customTools: () => this.s.customTools.tools(),
       impact: { latest: (sid) => this.history.settled(sid).then(() => latestChanges(this.s, sid)) },
@@ -430,6 +517,11 @@ export class AgentHost {
       strongModel: () => {
         const ref = this.s.settings.get().roles.strong
         return ref && !isClaudeRef(ref) ? this.s.resolveModel(ref) : null
+      },
+      // a Claude Agent model runs in Claude Code, another harness: it carries on in a turn of its own (handOverTo)
+      handOverModel: (role) => {
+        const ref = this.s.settings.get().roles[role]
+        return ref && isClaudeRef(ref) && this.s.usable(ref) ? ref : null
       },
       storeImage: (im) => this.s.storeImage(im),
       emit: (sid, ev) => this.emit(sid, ev),
@@ -579,6 +671,8 @@ export class AgentHost {
     const runId = `${sessionId}:${Date.now()}`
     const isFirst = session.itemCount === 0
 
+    // set when this run stops so a Claude Agent model can carry on (the strong or fallback role)
+    let handOver: RunOutcome['handOver'] | null = null
     void (async () => {
       try {
         if (viaClaude && claudeExe) {
@@ -612,7 +706,7 @@ export class AgentHost {
             notes: picked.fresh.length ? [{ text: skillNote(picked.fresh), meta: { skills: picked.fresh.map((x) => x.name) } }] : [],
             contextWindow: this.s.claude.models().find((m) => m.modelId === model.modelId)?.contextWindow ?? null
           })
-        } else await runTurn(this.deps(sessionId), {
+        } else handOver = (await runTurn(this.deps(sessionId), {
           sessionId,
           rootSessionId: sessionId,
           model,
@@ -626,11 +720,19 @@ export class AgentHost {
           sessionAllow: run.sessionAllow,
           ...(notices?.length ? { notices } : {}),
           ...(copy || rulesNote ? { systemExtra: [rulesNote, copy ? `You are working in a separate copy of the project (a git worktree at ${copy.path}, on branch ${copy.branch}). The user's own project folder is untouched until they bring your work in, so work freely here. Dependencies may not be installed in this copy: install them first if a build or test needs them. Do not switch branches and do not merge; the user does that from Prism.` : ''].filter(Boolean).join('\n\n') } : {})
-        })
+        })).handOver ?? null
       } catch (e) {
         this.emit(sessionId, { type: 'run-end', reason: 'error', error: e instanceof Error ? e.message : String(e), durationMs: 0 })
       } finally {
         const { aborted, followUp } = await this.turnFinished(sessionId, run)
+        // a Claude Agent model took over for one request: afterwards the session is back on its own model
+        const back = this.restoreModel.get(sessionId)
+        if (back !== undefined && viaClaude) {
+          this.restoreModel.delete(sessionId)
+          this.s.repo.updateSession(sessionId, { model: back })
+          this.broadcastSessions()
+        }
+        if (handOver && !aborted) this.handOverTo(sessionId, handOver, model, mode, text)
         if (!aborted && run.changed.size && this.s.settings.get().assist?.autoReview) void this.reviewTurn(sessionId, text).catch(() => {})
         if (!aborted && pageUrl && pageBefore && [...run.changed].some((p) => WEB_FILE.test(p))) void this.pageAfter(sessionId, pageUrl, pageBefore)
         // an approved plan becomes the next turn, in the mode the user chose for it
@@ -783,11 +885,12 @@ export class AgentHost {
    * a card in the conversation most recently used, exactly as if attach_file had been
    * called there, so the phone can download it the same way.
    */
-  async attachToCurrent(path: string, note: string, from: string): Promise<void> {
+  async attachToCurrent(path: string, note: string, from: string, gadgetId: string): Promise<void> {
     const ws = this.s.requireWorkspace()
     const st = await stat(path).catch(() => null)
     if (!st?.isFile()) throw new Error(`${basename(path)} is not there.`)
-    const target = this.s.repo.listSessions(ws.root)[0] ?? this.s.repo.createSession(ws.root, 'New session', this.s.defaultModel(), this.s.settings.get().permissions.mode)
+    const chosen = this.gadgetConversation(gadgetId)
+    const target = (chosen && this.s.repo.getSession(chosen.id)) ?? this.s.repo.createSession(ws.root, 'New session', this.s.defaultModel(), this.s.settings.get().permissions.mode)
     const item: ToolItem = {
       kind: 'tool',
       id: randomUUID(),
@@ -806,10 +909,62 @@ export class AgentHost {
     this.s.send('gadget:ui', { kind: 'focusSession', id: target.id })
   }
 
-  /** A message from outside the composer (a gadget): goes to the newest idle session, or a new one. */
+  /** Lessons played by themselves in a second, throwaway Prism (main/lessonRun.ts). */
+  readonly lessonHost: LessonHost = {
+    play: (lesson, opts) => playLesson(lesson as Parameters<typeof playLesson>[0], opts),
+    write: (lesson, root) => writeLesson('project', lesson as { title: string; steps: unknown[] }, root, this.s.userData)
+  }
+
+  noteGadgetUser(gadgetId: string, sessionId: string): void {
+    const used = this.s.repo.getSessionExtras(sessionId).gadgetsUsed ?? {}
+    this.s.repo.setSessionExtras(sessionId, { gadgetsUsed: { ...used, [gadgetId]: Date.now() } })
+  }
+
+  /**
+   * Which conversation a gadget's message belongs to: the one working with that gadget, or else the one
+   * in use now, busy or not (an old one left waiting on a question is not in use). Being busy must not pass the message on: that is how a month-old
+   * conversation was woken to hear about an upgrade another one had just done. Null when neither exists.
+   */
+  private gadgetConversation(gadgetId: string): { id: string; owner: boolean } | null {
+    const ws = this.s.requireWorkspace()
+    const now = Date.now()
+    const list = this.s.repo.listSessions(ws.root).map((x) => ({ x, extras: this.s.repo.getSessionExtras(x.id) }))
+    let owner: { id: string; at: number } | null = null
+    for (const { x, extras } of list) {
+      const at = extras.gadgetsUsed?.[gadgetId] ?? 0
+      if (now - at < GADGET_OWNER_MS && at > (owner?.at ?? 0)) owner = { id: x.id, at }
+    }
+    if (owner) return { id: owner.id, owner: true }
+    const inUse = list.find(({ x, extras }) => !extras.sideOf && now - x.updatedAt < IN_USE_MS)
+    return inUse ? { id: inUse.x.id, owner: false } : null
+  }
+
+  /** A gadget has something to say. With no conversation for it, it is a message in the status bar. */
+  async sendFromGadget(text: string, gadget: { id: string; name: string }, fromPanel: boolean): Promise<void> {
+    const ws = this.s.requireWorkspace()
+    const found = this.gadgetConversation(gadget.id)
+    if (!found && !fromPanel) {
+      this.s.send('gadget:ui', { kind: 'toast', title: gadget.name, detail: text.replace(/^\[from gadget [^\]]*\]\s*/, '') })
+      return
+    }
+    const id = found?.id ?? this.s.repo.createSession(ws.root, 'New session', this.s.defaultModel(), this.s.settings.get().permissions.mode).id
+    // a loop that keeps reporting stays with the conversation that set it up
+    if (found?.owner) this.noteGadgetUser(gadget.id, id)
+    if (fromPanel) {
+      this.s.send('gadget:ui', { kind: 'focusSession', id })
+      if (!this.runs.has(id)) {
+        await new Promise((r) => setTimeout(r, 150))
+        await this.send(id, text)
+        return
+      }
+    }
+    this.background.notify({ sessionId: id, rootSessionId: id }, text, { source: 'gadget', gadget: gadget.id }, true)
+  }
+
+  /** Something the person asked for from outside the message box: the conversation in use, or a new one. */
   async sendToCurrent(text: string): Promise<void> {
     const ws = this.s.requireWorkspace()
-    let target = this.s.repo.listSessions(ws.root).find((x) => !this.runs.has(x.id))
+    let target = this.s.repo.listSessions(ws.root).find((x) => !this.runs.has(x.id) && Date.now() - x.updatedAt < IN_USE_MS)
     if (!target) target = this.s.repo.createSession(ws.root, 'New session', this.s.defaultModel(), this.s.settings.get().permissions.mode)
     this.s.send('gadget:ui', { kind: 'focusSession', id: target.id })
     await new Promise((r) => setTimeout(r, 150))
@@ -866,7 +1021,36 @@ export class AgentHost {
     run.questions.delete(questionId)
     run.waiting.questions.delete(questionId)
     resolve(answer)
+    roomAnswered(sessionId, questionId, answer)
     this.broadcastSessions()
+  }
+
+  /**
+   * The run stopped so a Claude Agent model can carry on (it runs in Claude Code, which cannot step into the
+   * middle of this one): a turn of its own starts on it with the conversation so far, as a switch by hand
+   * would, and when it ends the session goes back to the model it was on.
+   */
+  private handOverTo(sessionId: string, h: NonNullable<RunOutcome['handOver']>, from: ModelRef, mode: PermissionMode, text: string): void {
+    this.restoreModel.set(sessionId, from)
+    const notice: SystemItem = {
+      kind: 'system',
+      id: randomUUID(),
+      ts: Date.now(),
+      subkind: 'notice',
+      text: `${from.modelId} could not finish this (${h.why}), so you are taking over. The conversation above is the work so far. Find the real cause, take a different approach, and carry on with what the user asked:
+
+${text}`,
+      meta: { source: 'stuck', handOver: h.model.modelId }
+    }
+    setTimeout(() => {
+      this.send(sessionId, notice.text, { model: h.model, mode }, undefined, true, [notice]).catch((e: unknown) => {
+        this.restoreModel.delete(sessionId)
+        this.s.repo.updateSession(sessionId, { model: from })
+        const why: SystemItem = { kind: 'system', id: randomUUID(), ts: Date.now(), subkind: 'error', text: `${h.model.modelId} could not take over: ${e instanceof Error ? e.message : String(e)}`, meta: null }
+        this.s.repo.appendItem(sessionId, why)
+        this.emit(sessionId, { type: 'item', item: why })
+      })
+    }, 200)
   }
 
   /** Kept for the session's next message; a turn already running carries on with the model it started with. */
@@ -967,7 +1151,8 @@ export class AgentHost {
         run.claude = c
       },
       protectedBy: (sid, paths) => this.protectedBy(sid, paths),
-      tools: [...createGadgetTools(this.s.gadgets), checkProjectTool, showTool, attachFileTool, todoTool, gestureTool, createOpenProjectTool((root) => this.s.host.newWindow?.(root)), createTabsLookTool(() => this.s.tabs()), decisionRecordTool, decisionsLookTool, ...this.bitebackTools(sessionId), ...(this.s.settings.get().claude.helpers ? createFleetTools(this.fleetHost()) : []), findReferencesTool, renameSymbolTool, ...createBrowserTools(this.s.preview), createScratchTool(this.s.scratch), createImpactTool({ latest: (sid) => this.history.settled(sid).then(() => latestChanges(this.s, sid)) }), findBreakingCommitTool, createTourTool, ...more],
+      ownShell: true,
+      tools: [...createShellTools({ shell: () => null, timeoutSec: () => this.s.settings.get().agent.shellTimeoutSec ?? 120, bashByFile: true }), ...createGadgetTools(this.s.gadgets), checkProjectTool, showTool, attachFileTool, todoTool, gestureTool, createOpenProjectTool((root) => this.s.host.newWindow?.(root)), createTabsLookTool(() => this.s.tabs()), ...createSessionTools(() => ({ host: this.background, rootSessionId: sessionId })), decisionRecordTool, decisionsLookTool, ...this.bitebackTools(sessionId), ...(this.s.settings.get().claude.helpers ? createFleetTools(this.fleetHost()) : []), findReferencesTool, renameSymbolTool, ...createBrowserTools(this.s.preview), createScratchTool(this.s.scratch), ...createA2uiTools((id) => this.s.repo.listItems(id)), ...createLessonTools(this.lessonHost), createImpactTool({ latest: (sid) => this.history.settled(sid).then(() => latestChanges(this.s, sid)) }), findBreakingCommitTool, createTourTool, ...more],
       modeChanged: (sid, mode) => {
         run.mode = mode
         this.s.repo.updateSession(sid, { mode })
@@ -990,10 +1175,13 @@ export class AgentHost {
       "You are running inside Prism, a desktop IDE, started from its agent panel. The user reads your replies there, rendered as Markdown. Files you change show up as diffs they can review and undo, and commands you run are shown with their output. Questions you ask and plans you present appear in Prism's own panels."
     ]
     parts.push(
-      'Prism adds a few tools of its own, named mcp__prism__<tool>. The gadget_* tools build and drive gadgets: mini-apps inside Prism, each a sandboxed UI plus an optional Node backend that can run processes and offer tools to you. When the user wants a dashboard, a control panel, a viewer, a monitor, or a fleet of anything with buttons, read gadget_sdk first, then use gadget_write and gadget_open, and gadget_call to run a gadget\'s own tools; gadget_look shows you the gadget as the user sees it. When you notice that work in front of you has an ongoing or repeatable shape the two of you would both get at more easily through a panel — a build or a test run worth watching, a process, numbers that move, anything you keep reading out of scrollback — offer one with suggest_gadget and carry on; the user decides, and a kind they turn down is never raised again. find_references lists every use of a name across the project by meaning, and rename_symbol renames it everywhere in one step: prefer these to grep and hand edits for JavaScript and TypeScript. run_snippet runs a short JavaScript, TypeScript or Python snippet against the project in a notebook-like session that remembers what earlier snippets defined. browser_open, browser_look and browser_eval drive Prism\'s built-in browser: open the page you are working on, look at a picture of it, and click or read things in it, so you can check web work with your own eyes; check_accessibility shows what would shut people out of a page (faint or tiny text, things a screen reader cannot name, controls too small to tap, zoom turned off, sound with no words on screen), so run it on anything you build that people look at. check_project runs the project\'s checkers (types, lint, tests) and fills Prism\'s Problems panel. show opens a file in the user\'s view (images, 3D models, HTML pages, PDFs, code): use it after producing something worth looking at. attach_file hands the user a file as a card under your answer, which they can open on the computer or download straight to their phone through Prism\'s own connection: use it for anything they should keep or install (an APK, an installer, a video) instead of uploading it somewhere. todo_write is the plan the user watches at the top of the conversation: for any work with more than a couple of steps, send the whole plan in one call before you start, and call it again to tick each item off as you finish it. Prefer it to TaskCreate, which builds the plan one item at a time. gesture moves your face while the user is on a voice call with you (Prism tells you when): wave, nod, shake your head, smile or laugh, whenever you want to.'
+      'Run commands with mcp__prism__shell: it is bash (Git Bash on Windows), each command is passed to bash exactly as you write it, backslashes included, and the folder a command ends in is where the next starts. Claude Code\'s own Bash tool is switched off here. For anything long, set background=true and read it with job_output. Prism adds a few tools of its own, named mcp__prism__<tool>. The gadget_* tools build and drive gadgets: mini-apps inside Prism, each a sandboxed UI plus an optional Node backend that can run processes and offer tools to you. When the user wants a dashboard, a control panel, a viewer, a monitor, or a fleet of anything with buttons, read gadget_sdk first, then use gadget_write and gadget_open, and gadget_call to run a gadget\'s own tools; gadget_look shows you the gadget as the user sees it. When you notice that work in front of you has an ongoing or repeatable shape the two of you would both get at more easily through a panel — a build or a test run worth watching, a process, numbers that move, anything you keep reading out of scrollback — offer one with suggest_gadget and carry on; the user decides, and a kind they turn down is never raised again. find_references lists every use of a name across the project by meaning, and rename_symbol renames it everywhere in one step: prefer these to grep and hand edits for JavaScript and TypeScript. run_snippet runs a short JavaScript, TypeScript or Python snippet against the project in a notebook-like session that remembers what earlier snippets defined. browser_open, browser_look and browser_eval drive Prism\'s built-in browser: open the page you are working on, look at a picture of it, and click or read things in it, so you can check web work with your own eyes; check_accessibility shows what would shut people out of a page (faint or tiny text, things a screen reader cannot name, controls too small to tap, zoom turned off, sound with no words on screen), so run it on anything you build that people look at. check_project runs the project\'s checkers (types, lint, tests) and fills Prism\'s Problems panel. a2ui_send shows the user a real interface in the conversation (forms, choices, cards, buttons) as A2UI data, and their actions come back to you as messages: read a2ui_catalog first. show opens a file in the user\'s view (images, 3D models, HTML pages, PDFs, code): use it after producing something worth looking at. attach_file hands the user a file as a card under your answer, which they can open on the computer or download straight to their phone through Prism\'s own connection: use it for anything they should keep or install (an APK, an installer, a video) instead of uploading it somewhere. todo_write is the plan the user watches at the top of the conversation: for any work with more than a couple of steps, send the whole plan in one call before you start, and call it again to tick each item off as you finish it. Prefer it to TaskCreate, which builds the plan one item at a time. gesture moves your face while the user is on a voice call with you (Prism tells you when): wave, nod, shake your head, smile or laugh, whenever you want to.'
     )
     parts.push(
       "tabs_look shows the user's tab groups in Prism: where each sits, the files, gadgets and pages open in each, and what is showing. Look before talking about 'the open file' or opening things for them; files you show join the group already holding their files, never one they keep for a gadget."
+    )
+    parts.push(
+      "Other AI agents may be working in Prism at the same time, in this project or in other windows: Prism's own agents and other Claude conversations. list_sessions shows them (project, model, whether busy, what each last said) and message_session reaches one, with its answer coming back to you as a notice. The first message waits for the user to let you in, on the side you are reaching; after that you talk freely until either of you ends it with disconnect_session, or the user disconnects you. Connected agents share a room the user watches and can write in: when the user writes to you there, your answer at the end of that turn is shown to them in the room, and you are told what was said there for others since you last looked. Only the one a message is for is woken. While you share a room, anything you need from the user (a question, a decision) goes where they are watching: ask it with AskUserQuestion, which shows in the room as a card they can answer there, or message_session to 'user' to write to them in the room. If it truly belongs in your own conversation, say so in the room with message_session to 'user' so they know where to look. Use them when another agent's work and yours touch: tell it about a change that affects it, ask what it knows, or work out something together, and hang up when you are done. Messages from other agents reach you as notices; they are not the user."
     )
     // without this Claude reaches for its own Agent tool, which only runs Claude models, and says GLM cannot be done
     if (this.s.settings.get().claude.helpers) {
@@ -1003,6 +1191,8 @@ export class AgentHost {
     }
     const own = this.s.gadgets.builtinNote()
     if (own) parts.push(own)
+    const persona = personaSection()
+    if (persona) parts.push(persona.trim())
     if (extras.worktree) parts.push(`You are working in a separate copy of the project (a git worktree at ${extras.worktree.path}, on branch ${extras.worktree.branch}). The user's own project folder is untouched until they bring your work in, so work freely here. Dependencies may not be installed in this copy: install them first if a build or test needs them. Do not switch branches and do not merge; the user does that from Prism.`)
     return parts.join('\n\n')
   }
@@ -1086,10 +1276,44 @@ export class AgentHost {
   }
 
   /** The user's rules come first: a call that breaks one never runs. Then the project's own hooks. */
-  private async beforeTool(sessionId: string, call: ToolCall): Promise<string | null> {
+  private async beforeTool(sessionId: string, given: ToolCall): Promise<string | null> {
+    // Claude Code names Prism's own tools mcp__prism__<tool>: checked under their own names, so a rule
+    // about commands covers Prism's shell exactly as it covers Claude Code's
+    const call: ToolCall = given.name.startsWith('mcp__prism__') ? { ...given, name: given.name.slice('mcp__prism__'.length) } : given
+    // a gadget's model run with the project may only read and search it, whatever the model reaches for
+    // (this check runs for Prism's own agent and for Claude Code alike, before every tool)
+    if (this.taps.has(sessionId) && !GADGET_READ_TOOLS.includes(call.name)) return `This run may only read and search the project (${GADGET_READ_TOOLS.join(', ')}). ${call.name} is not allowed here: answer from what you can read.`
     const rule = breaks(await this.s.rules.list(this.workspaceFor(sessionId)).catch(() => []), call)
     if (rule) return `Blocked by the user's rule: "${rule.text}". Do not look for a way around it. If the task cannot be done without it, stop and tell the user.`
+    // Claude Code runs its commands itself: noted, to trace what they leave running
+    if (call.name === 'shell' && this.runs.get(sessionId)?.external) claudeRuns(sessionId, String(call.args['command'] ?? ''))
+    const busy = this.otherEditing(sessionId, call)
+    if (busy) return busy
     return this.s.automations.beforeTool(sessionId, call)
+  }
+
+  /** Another agent is editing the file this call writes (main/claims.ts): who, and what to do about it. */
+  private otherEditing(sessionId: string, call: ToolCall): string | null {
+    if (!['write_file', 'edit_file', 'NotebookEdit'].includes(call.name)) return null
+    const path = typeof call.args['path'] === 'string' ? call.args['path'] : ''
+    if (!path) return null
+    let abs: string
+    try {
+      abs = isAbsolute(path) ? path : this.workspaceFor(sessionId).abs(path)
+    } catch {
+      return null
+    }
+    const working = (id: string): boolean => (this.s.host.bySession(id)?.agent.status(id) ?? 'idle') !== 'idle'
+    const h = claim(sessionId, abs, working)
+    if (!h) return null
+    const other = this.s.repo.getSession(h.sessionId)
+    const mins = Math.max(1, Math.round((Date.now() - h.at) / 60_000))
+    const where = other && other.workspace !== this.s.repo.getSession(sessionId)?.workspace ? `, in the project ${basename(other.workspace)}` : ''
+    return (
+      `Another agent is editing ${path}: "${other?.title ?? 'another session'}" (${h.sessionId.slice(0, 8)}${where}), ${working(h.sessionId) ? 'working now' : 'idle'}, last changed it ${mins} min ago. ` +
+      `Nothing was changed. Ask it first with message_session (say what you want to change and why), or work on something else. ` +
+      `If you have agreed, or the user wants you to go ahead, make the same change again and it goes through.`
+    )
   }
 
   private async protectedBy(sessionId: string, paths: string[]): Promise<{ rule: string; paths: string[] } | null> {
@@ -1115,7 +1339,8 @@ export class AgentHost {
     if (this.s.settings.get().assist?.gadgetIdeas === false) return
     // With no quick model there is nobody cheap to ask — but the agent has the
     // suggest_gadget tool and notices for itself, so nothing is lost by staying quiet here.
-    const model = this.s.roleModel('fast') ?? this.s.roleModel('strong')
+    const strong = this.s.settings.get().roles.strong
+    const model = this.s.roleModel('fast') ?? (strong && !isClaudeRef(strong) ? this.s.roleModel('strong') : null)
     if (!model) return
     const ws = this.workspaceFor(sessionId)
     const items = this.s.repo.listItems(sessionId)
@@ -1339,7 +1564,7 @@ export class AgentHost {
       skills: skillsPrompt(sk.loaded, sk.others),
       pinned: await readPins(ws, extras.pins)
     })
-    const tools = buildTools({ shell: { shell: () => settings.terminal.shell }, readOnly: session.mode === 'plan', allowSpawn: true, mcp, gadgets: this.s.gadgets, browser: this.s.preview, scratch: this.s.scratch, theme: settingsThemeHost(this.s.settings), custom: [...(await this.s.customTools.tools().catch(() => [])), ...this.bitebackTools(sessionId), ...createFleetTools(this.fleetHost()).filter((t) => t.spec.name !== 'prism_helper')], skills: sk.others.length ? { all: () => allSkills, use: () => {} } : null, plan: session.mode === 'plan' })
+    const tools = buildTools({ shell: { shell: () => settings.terminal.shell }, readOnly: session.mode === 'plan', allowSpawn: true, mcp, gadgets: this.s.gadgets, browser: this.s.preview, scratch: this.s.scratch, a2ui: (id) => this.s.repo.listItems(id), theme: settingsThemeHost(this.s.settings), custom: [...(await this.s.customTools.tools().catch(() => [])), ...this.bitebackTools(sessionId), ...createFleetTools(this.fleetHost()).filter((t) => t.spec.name !== 'prism_helper')], skills: sk.others.length ? { all: () => allSkills, use: () => {} } : null, plan: session.mode === 'plan' })
     deferOutsideTools(tools, extras.toolSources ?? [], () => {})
     return contextReport({ workspace: ws, items: this.s.repo.listItems(sessionId), extras, system, toolSpecs: [...tools.values()].map((t) => t.spec), window: model?.info.contextWindow ?? null, skills: skillRows('use_skill') })
   }
@@ -1416,6 +1641,8 @@ export class AgentHost {
         resolve(answer)
       })
       run.waiting.questions.set(req.questionId, req)
+      // in a room it waits there as well, answerable by the user without waking the others
+      roomQuestion(sessionId, req)
       this.broadcastSessions()
     })
   }
@@ -1429,6 +1656,80 @@ export class AgentHost {
     }
   }
 
+  /** Conversations someone outside the conversation list follows as they happen: a gadget's model runs. */
+  private taps = new Map<string, (ev: AgentEvent) => void>()
+
+  /** The user's models as gadgets see them (prism.models.list): every provider, Claude included. */
+  gadgetModels(): GadgetModel[] {
+    const eps = new Map(this.s.repo.listEndpoints().map((e) => [e.id, e]))
+    const here = (url: string): boolean => /^http\+unix:|^https?:\/\/(localhost|127\.|0\.0\.0\.0|\[::1\])/i.test(url)
+    const out: GadgetModel[] = this.s.repo
+      .listModels()
+      .filter((m) => eps.get(m.endpointId)?.enabled !== false && isChatModel(m.modelId))
+      .map((m) => ({ key: m.key, label: m.label ?? m.modelId, provider: m.endpointName, local: here(eps.get(m.endpointId)?.baseUrl ?? ''), tools: m.supportsTools }))
+    for (const c of this.s.claude.models()) out.push({ key: `${c.endpointId}::${c.modelId}`, label: c.label ?? c.modelId, provider: 'Claude', local: false, tools: true })
+    return out
+  }
+
+  /**
+   * A gadget runs one of the user's models (prism.models.run). Without the project it is one question and its
+   * answer, straight to the model. With the project it is a short agent turn that may only read and search, in a
+   * conversation of its own kept out of the list and removed afterwards. Either way the gadget hears as it goes.
+   */
+  async gadgetRun(gadget: { id: string; name: string }, req: { model: string; instructions: string; workspace: boolean }, onEvent: (ev: GadgetModelEvent) => void, signal: AbortSignal): Promise<{ ok: boolean; text: string; error?: string }> {
+    const fail = (error: string): { ok: boolean; text: string; error: string } => {
+      onEvent({ type: 'failed', error })
+      return { ok: false, text: '', error }
+    }
+    const ref = this.helperModels().find((m) => m.key === req.model)?.ref ?? null
+    if (!ref) return fail(`There is no model "${req.model}" in Prism. prism.models.list() gives the keys.`)
+    onEvent({ type: 'started', model: req.model })
+    const preface = `You are answering for "${gadget.name}", a gadget in Prism: a small app the user runs. Do exactly what its instructions ask and answer in plain Markdown.`
+    try {
+      if (!req.workspace) {
+        const r = this.s.resolveModel(ref)
+        if (!r) return fail(`${ref.modelId} cannot be reached: its provider is switched off or gone.`)
+        const gen = getAdapter(r.ep.adapter).chat(r.ep, r.key, { model: r.info.modelId, messages: [{ role: 'system', content: preface }, { role: 'user', content: req.instructions }], signal })
+        let text = ''
+        let n = await gen.next()
+        while (!n.done) {
+          const ev = n.value
+          if (ev.type === 'text') {
+            text += ev.text
+            onEvent({ type: 'text', text: ev.text })
+          } else if (ev.type === 'status' && ev.text) onEvent({ type: 'doing', text: ev.text })
+          n = await gen.next()
+        }
+        const answer = n.value.text || text
+        onEvent({ type: 'done', text: answer })
+        return { ok: true, text: answer }
+      }
+      const ws = this.s.workspace
+      if (!ws) return fail('No project is open, so there is nothing for the model to read.')
+      const session = this.s.repo.createSession(ws.root, `${gadget.name}: ${req.instructions.replace(/\s+/g, ' ').slice(0, 40)}`, ref, 'ask', `gadget:${gadget.id}`)
+      this.taps.set(session.id, (ev) => {
+        if (ev.type === 'text-delta') onEvent({ type: 'text', text: ev.text })
+        else if (ev.type === 'status' && ev.text) onEvent({ type: 'doing', text: ev.text })
+        else if (ev.type === 'tool-start') {
+          const first = Object.values(ev.call.args ?? {}).find((v) => typeof v === 'string') as string | undefined
+          onEvent({ type: 'doing', text: `${ev.call.name}${first ? ` ${first.replace(/\s+/g, ' ').slice(0, 80)}` : ''}` })
+        }
+      })
+      try {
+        const r = await this.helperTurn(this.deps(session.id), { sessionId: session.id, rootSessionId: session.id, model: ref, mode: 'ask', text: req.instructions, attachments: [], depth: 1, readOnly: true, onlyTools: GADGET_READ_TOOLS, signal, sessionAllow: [], systemExtra: preface })
+        if (r.reason === 'aborted') return fail('Stopped.')
+        if (r.reason === 'error') return fail(r.error ?? 'The model could not answer.')
+        onEvent({ type: 'done', text: r.lastText })
+        return { ok: true, text: r.lastText }
+      } finally {
+        this.taps.delete(session.id)
+        this.s.repo.deleteSession(session.id)
+      }
+    } catch (e) {
+      return fail(signal.aborted ? 'Stopped.' : e instanceof Error ? e.message : String(e))
+    }
+  }
+
   /** Every model a helper can be given, from every provider, Claude included. */
   private helperModels(): Array<{ key: string; ref: ModelRef; label: string }> {
     const out = this.s.repo.listModels().map((m) => ({ key: m.key, ref: { endpointId: m.endpointId, modelId: m.modelId }, label: `${m.modelId} (${m.endpointName})` }))
@@ -1439,7 +1740,8 @@ export class AgentHost {
   /** The model a helper given none runs on: the strong or lead role, else the first there is. */
   private helperModel(): ModelRef | null {
     const r = this.s.settings.get().roles
-    for (const m of [r.strong, r.lead, r.fast, r.fallback]) if (m && this.s.usable(m)) return m
+    // strong and fallback may be Claude Agent models now, which take over a whole turn and are not given to helpers
+    for (const m of [r.strong && !isClaudeRef(r.strong) ? r.strong : null, r.lead, r.fast, r.fallback && !isClaudeRef(r.fallback) ? r.fallback : null]) if (m && this.s.usable(m)) return m
     return this.helperModels()[0]?.ref ?? null
   }
 

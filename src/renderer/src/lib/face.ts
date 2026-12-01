@@ -27,10 +27,13 @@ export const useFace = create<FaceState>(() => ({ state: 'off', why: '', progres
 const inputs: FaceInputs = {
   stage: () => useCall.getState().stage,
   mic: () => useCall.getState().level,
-  speech: () => speechBeat
+  speech: () => speechBeat,
+  gaze: () => companionGaze
 }
 
 let view: FaceView | null = null
+/** Where the OS companion is looking, while it says so. */
+let companionGaze: { x: number; y: number; at: number } | null = null
 let loading: Promise<FaceView | null> | null = null
 /** Bumped when a call ends, so a face still loading for the old call is thrown away. */
 let generation = 0
@@ -69,6 +72,15 @@ export function faceView(): Promise<FaceView | null> {
 export function faceGesture(gesture: string): void {
   view?.gesture(gesture)
 }
+
+// One character on Valerie's OS: when the companion on the desktop gestures, the call face does too.
+// Names the face has no movement for are ignored by it.
+prism.companion?.onFace((e) => {
+  // the OS has no smile gesture; its happy mood is the nearest thing
+  if (e.type === 'act' || e.type === 'mood') view?.gesture(e.type === 'mood' && e.name === 'happy' ? 'smile' : e.name)
+  // the OS gives -1.2 to 1.2, right and up positive (its presence.c); the face wants -1 to 1
+  if (e.type === 'gaze') companionGaze = { x: e.x / 1.2, y: e.y / 1.2, at: Date.now() }
+})
 
 /** The call is over: the face, its drawing surface and its memory all go. */
 export function dropFace(): void {

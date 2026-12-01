@@ -4,11 +4,13 @@ import { prism } from '@/lib/ipc'
 import { useApp } from '@/state/app'
 import { toastError, useUi } from '@/state/ui'
 import { placeLabel } from '@shared/place'
-import { basename } from '@/lib/format'
+import { basename, cx } from '@/lib/format'
 import { Logo } from '@/components/Logo'
 import { MenuBar } from './MenuBar'
 
 export function TitleBar(): React.JSX.Element {
+  // on Valerie's OS its design draws the window frame, buttons included
+  const osFrame = useApp((s) => !!s.info?.osFrame)
   const workspace = useApp((s) => s.workspace)
   const settings = useApp((s) => s.settings)
   const openWorkspace = useApp((s) => s.openWorkspace)
@@ -32,7 +34,7 @@ export function TitleBar(): React.JSX.Element {
   const recent = (settings?.recentWorkspaces ?? []).filter((p) => p !== workspace).slice(0, 8)
 
   return (
-    <header className="titlebar">
+    <header className={cx('titlebar', osFrame && 'os-framed')}>
       <div className="tb-left">
         <span className="wordmark">
           <Logo size={16} />
@@ -83,7 +85,7 @@ export function TitleBar(): React.JSX.Element {
         </button>
       </div>
       <div className="tb-right">
-        <div className="win-controls no-drag">
+        {!osFrame && <div className="win-controls no-drag">
           <button onClick={() => prism.win.minimize()} title="Minimize">
             <Minus size={14} />
           </button>
@@ -93,7 +95,7 @@ export function TitleBar(): React.JSX.Element {
           <button className="close" onClick={() => prism.win.close()} title="Close">
             <X size={15} />
           </button>
-        </div>
+        </div>}
       </div>
     </header>
   )

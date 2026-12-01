@@ -2,6 +2,7 @@ import { create } from 'zustand'
 import type { AppInfo, Endpoint, ModelInfo, ModelRef, Settings } from '@shared/types'
 import { prism } from '@/lib/ipc'
 import { activeTheme, applyTheme } from '@/theme/apply'
+import { sandboxFontPath, themeFromLook, type OsLook } from '@shared/osLook'
 import { bootMark, bootStep } from '@/lib/bootMark'
 
 interface AppState {
@@ -45,7 +46,14 @@ export const useApp = create<AppState>((set, get) => ({
       return
     }
     set({ info, settings, workspace })
+    osLook = (await prism.companion?.look().catch(() => null)) ?? null
     applyAppearance(settings)
+    // the companion redesigned the desktop: Prism changes with it
+    prism.companion?.onLook((l) => {
+      osLook = l
+      const cur = get().settings
+      if (cur) applyAppearance(cur)
+    })
     try {
       // the model list can wait on the network: without it Prism still starts, and fills it in later
       await bootStep('the list of models', get().refreshModels(), window.__prismMobile ? limit : 15_000, () => undefined)
@@ -58,6 +66,8 @@ export const useApp = create<AppState>((set, get) => ({
     })
     // Claude Code was asked what it offers: its models may have changed
     prism.claude.onChanged(() => void get().refreshModels().catch(() => {}))
+    // on Valerie's OS its AI joins the list only once the user allows it there, after start-up
+    prism.companion?.onChanged(() => void get().refreshModels().catch(() => {}))
     prism.workspace.onChanged((w) => set({ workspace: w }))
     set({ booted: true })
     bootMark('ready')
@@ -102,11 +112,35 @@ async function flushEdits(): Promise<void> {
   useUi.getState().toast('info', `Saved ${unsaved} file${unsaved === 1 ? '' : 's'} before switching project`)
 }
 
+/** How Valerie's OS looks, while Prism follows it (shared/osLook.ts); null anywhere else. */
+let osLook: OsLook | null = null
+const fontsLoaded = new Set<string>()
+
+/** The OS's fonts, read from where Prism's sandbox sees them; a font that will not load falls back to Prism's own. */
+function loadOsFonts(l: OsLook): void {
+  for (const [family, files] of [[l.fonts?.body, l.fonts?.body_files], [l.fonts?.heading, l.fonts?.heading_files]] as const) {
+    for (const file of files ?? []) {
+      if (!family || fontsLoaded.has(file)) continue
+      fontsLoaded.add(file)
+      // each face is told what it is from its file name, so an italic one never stands in for plain text
+      const name = file.split('/').pop() ?? file
+      const weight = /black|heavy/i.test(name) ? '900' : /extrabold|ultrabold/i.test(name) ? '800' : /semibold|demibold/i.test(name) ? '600' : /bold/i.test(name) ? '700' : /medium/i.test(name) ? '500' : /light|thin/i.test(name) ? '300' : '400'
+      const style = /italic|oblique/i.test(name) ? 'italic' : 'normal'
+      const face = new FontFace(family, `url("file://${sandboxFontPath(file)}")`, { weight, style })
+      void face.load().then((f) => document.fonts.add(f)).catch(() => {})
+    }
+  }
+}
+
 function applyAppearance(s: Settings): void {
   const root = document.documentElement
-  applyTheme(activeTheme(s), { glow: s.appearance.glow })
+  const look = osLook && s.companion?.look !== false ? osLook : null
+  if (look) loadOsFonts(look)
+  applyTheme(look ? themeFromLook(look) : activeTheme(s), { glow: s.appearance.glow })
   root.dataset['accent'] = s.appearance.accent
-  root.dataset['motion'] = s.appearance.motion ? 'on' : 'off'
+  // the design says how much things move, and the person may have asked for stillness
+  root.dataset['motion'] = s.appearance.motion && !(look && (look.comfort?.reduce_motion || look.motion < 0.15)) ? 'on' : 'off'
+  root.style.zoom = look && look.comfort?.text_scale && look.comfort.text_scale !== 1 ? String(look.comfort.text_scale) : ''
   root.dataset['glow'] = s.appearance.glow ? 'on' : 'off'
   root.dataset['density'] = s.appearance.density
 }

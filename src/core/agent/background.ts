@@ -19,6 +19,12 @@ export interface SessionBrief {
   status: 'idle' | 'running' | 'waiting'
   updatedAt: number
   lastWords: string
+  /** The project's folder name, for a session in another project. */
+  project?: string
+  /** The model it runs on. */
+  model?: string
+  /** What it is doing: the step of its plan, what it waits on the user for, the files it writes. */
+  doing?: string
 }
 
 export interface BackgroundHost {
@@ -41,8 +47,12 @@ export interface BackgroundHost {
   }
   sessions: {
     list(rootSessionId: string): SessionBrief[]
-    /** Deliver a message to another session in this project; its reply comes back as a notice when wantReply. */
+    /** Deliver a message to another session, in this project or another open one; its reply comes back as a notice when wantReply. */
     message(fromRootSessionId: string, toSessionId: string, text: string, wantReply: boolean): Promise<string>
+    /** Write to the user in the room this session shares; throws when it shares none. */
+    toUser(rootSessionId: string, text: string): string
+    /** End the connection between two sessions; both are told. */
+    disconnect(rootSessionId: string, otherSessionId: string, by: 'agent' | 'user'): boolean
   }
   copies: {
     /** A helper's own copy of the project, starting from the project as it is now (uncommitted changes included). */
@@ -203,64 +213,7 @@ export function createBackgroundTools(): AgentTool[] {
     }
   }
 
-  const listSessions: AgentTool = {
-    spec: {
-      name: 'list_sessions',
-      description: 'The other agent sessions in this project (each is its own conversation, possibly working on something else right now), with what each last said. Use with message_session.',
-      parameters: { type: 'object', properties: {} }
-    },
-    primaryArg: null,
-    readOnly: true,
-    risk: () => null,
-    summary: () => 'other sessions',
-    async execute(_args, ctx) {
-      const b = bg(ctx)
-      if (!b) return noHost
-      const all = b.host.sessions.list(b.rootSessionId)
-      if (!all.length) return { content: 'No other sessions in this project.', isError: false }
-      return {
-        content: all.map((s) => `- ${s.id.slice(0, 8)} "${s.title}" (${s.status}, last active ${new Date(s.updatedAt).toLocaleString()})${s.lastWords ? `\n  last said: ${s.lastWords.replace(/\s+/g, ' ').slice(0, 200)}` : ''}`).join('\n'),
-        isError: false
-      }
-    }
-  }
-
-  const messageSession: AgentTool = {
-    spec: {
-      name: 'message_session',
-      description:
-        'Send a message to another session in this project (see list_sessions): to hand over work, ask what it found, or tell it something changed. ' +
-        'It arrives there as a notice: if that session is working it sees it before its next step, otherwise it starts working on it. ' +
-        'With reply=true (the default) its answer comes back to you as a notice when it finishes. Say who you are and what you need; it cannot see this conversation.',
-      parameters: {
-        type: 'object',
-        properties: {
-          session: { type: 'string', description: 'Session id (the first 8 characters are enough) or exact title' },
-          message: { type: 'string' },
-          reply: { type: 'boolean', description: 'Have its answer sent back to you (default true)' }
-        },
-        required: ['session', 'message']
-      }
-    },
-    primaryArg: 'session',
-    readOnly: false,
-    risk: () => 'low',
-    summary: (a) => `message session ${str(a, 'session')}: ${str(a, 'message').slice(0, 60)}`,
-    async execute(args, ctx) {
-      const b = bg(ctx)
-      if (!b) return noHost
-      const q = str(args, 'session').trim().toLowerCase()
-      const all = b.host.sessions.list(b.rootSessionId)
-      const to = all.find((s) => s.id.toLowerCase().startsWith(q)) ?? all.find((s) => s.title.toLowerCase() === q)
-      if (!to) return err(`No other session matches "${str(args, 'session')}". list_sessions shows them.`)
-      try {
-        const r = await b.host.sessions.message(b.rootSessionId, to.id, str(args, 'message'), args['reply'] !== false)
-        return { content: r, isError: false }
-      } catch (e) {
-        return err(e instanceof Error ? e.message : String(e))
-      }
-    }
-  }
+  const [listSessions, messageSession, disconnectSession] = createSessionTools(bg)
 
   const watchJob: AgentTool = {
     spec: {
@@ -298,7 +251,7 @@ export function createBackgroundTools(): AgentTool[] {
     }
   }
 
-  return [wakeMe, listWaits, cancelWakeup, listSessions, messageSession, watchJob]
+  return [wakeMe, listWaits, cancelWakeup, listSessions, messageSession, disconnectSession, watchJob]
 }
 
 /** Tools for a lead agent's helpers beyond spawn_agent: message, stop, bring in their work, and run teams. */
@@ -453,4 +406,103 @@ export function createHelperTools(): AgentTool[] {
   }
 
   return [message, stop, merge, team]
+}
+
+/**
+ * Seeing and messaging the other agent sessions: in this project and in every other project open in
+ * Prism, Prism's own agents and Claude alike. `reach` says which session is asking (Claude's
+ * conversations have no background context of their own, so theirs is given directly).
+ */
+export function createSessionTools(reach: (ctx: ToolContext) => { host: BackgroundHost; rootSessionId: string } | null): [AgentTool, AgentTool, AgentTool] {
+  const listSessions: AgentTool = {
+    spec: {
+      name: 'list_sessions',
+      description:
+        "The other AI agents open in Prism: every conversation in this project and in the other projects open in other windows, Prism's own agents and Claude alike. Each is its own conversation, maybe busy with something else right now. Shows which project each is in, its model, whether it is working, and what it last said. Use with message_session to reach one: to tell it something that concerns it, ask what it knows, or work on something together.",
+      parameters: { type: 'object', properties: {} }
+    },
+    primaryArg: null,
+    readOnly: true,
+    risk: () => null,
+    summary: () => 'other sessions',
+    async execute(_args, ctx) {
+      const b = reach(ctx)
+      if (!b) return noHost
+      const all = b.host.sessions.list(b.rootSessionId)
+      if (!all.length) return { content: 'No other sessions in Prism right now.', isError: false }
+      return {
+        content: all.map((s) => `- ${s.id.slice(0, 8)} "${s.title}" (${s.project ? `project ${s.project}, ` : 'this project, '}${s.model ? `${s.model}, ` : ''}${s.status === 'idle' ? 'idle' : s.status === 'running' ? 'working now' : 'waiting for the user'}, last active ${new Date(s.updatedAt).toLocaleString()})${s.doing ? `
+  doing: ${s.doing}` : ''}${s.lastWords ? `\n  last said: ${s.lastWords.replace(/\s+/g, ' ').slice(0, 200)}` : ''}`).join('\n'),
+        isError: false
+      }
+    }
+  }
+
+  const messageSession: AgentTool = {
+    spec: {
+      name: 'message_session',
+      description:
+        'Send a message to another AI agent session (see list_sessions), in this project or another open one: to tell it something that affects its work, ask what it found, hand over work, or work out something together. ' +
+        'It arrives there as a notice: if that session is working it sees it before its next step, otherwise it starts working on it. ' +
+        'With reply=true (the default) its answer comes back to you as a notice when it finishes. Say who you are and what you need; it cannot see this conversation. ' +
+        'The first message to a session waits for the user to let you in, in that session; after that you can talk freely until one of you ends it with disconnect_session, or the user does. Connected sessions share a room the user watches and can write in: everything said between you shows there, and the user may write to all of you or to one. While you share a room, session "user" writes to the user there. Anything you need from the user while a room is open (a question, a decision) belongs where they are watching: ask it with your question tool, which shows in the room as a card they can answer there, or message "user". If it truly belongs in your own conversation, message "user" in the room to say where to look.',
+      parameters: {
+        type: 'object',
+        properties: {
+          session: { type: 'string', description: 'Session id (the first 8 characters are enough) or exact title; "user" for the user, in the room you share' },
+          message: { type: 'string' },
+          reply: { type: 'boolean', description: 'Have its answer sent back to you (default true)' }
+        },
+        required: ['session', 'message']
+      }
+    },
+    primaryArg: 'session',
+    readOnly: false,
+    // never asked on the sending side: the side being reached is asked to let it in (background-host.ts)
+    risk: () => null,
+    summary: (a) => `message session ${str(a, 'session')}: ${str(a, 'message').slice(0, 60)}`,
+    async execute(args, ctx) {
+      const b = reach(ctx)
+      if (!b) return noHost
+      const q = str(args, 'session').trim().toLowerCase()
+      if (q === 'user') {
+        try {
+          return { content: b.host.sessions.toUser(b.rootSessionId, str(args, 'message')), isError: false }
+        } catch (e) {
+          return err(e instanceof Error ? e.message : String(e))
+        }
+      }
+      const all = b.host.sessions.list(b.rootSessionId)
+      const to = all.find((s) => s.id.toLowerCase().startsWith(q)) ?? all.find((s) => s.title.toLowerCase() === q)
+      if (!to) return err(`No other session matches "${str(args, 'session')}". list_sessions shows them.`)
+      try {
+        const r = await b.host.sessions.message(b.rootSessionId, to.id, str(args, 'message'), args['reply'] !== false)
+        return { content: r, isError: false }
+      } catch (e) {
+        return err(e instanceof Error ? e.message : String(e))
+      }
+    }
+  }
+  const disconnectSession: AgentTool = {
+    spec: {
+      name: 'disconnect_session',
+      description: "End your connection with another session once you are done talking (see message_session). Both of you are told. Reaching it again needs the user's OK.",
+      parameters: { type: 'object', properties: { session: { type: 'string', description: 'Session id (the first 8 characters are enough) or exact title' } }, required: ['session'] }
+    },
+    primaryArg: 'session',
+    readOnly: false,
+    risk: () => null,
+    summary: (a) => `hang up on ${str(a, 'session')}`,
+    async execute(args, ctx) {
+      const b = reach(ctx)
+      if (!b) return noHost
+      const q = str(args, 'session').trim().toLowerCase()
+      const all = b.host.sessions.list(b.rootSessionId)
+      const to = all.find((s) => s.id.toLowerCase().startsWith(q)) ?? all.find((s) => s.title.toLowerCase() === q)
+      if (!to) return err(`No other session matches "${str(args, 'session')}".`)
+      return b.host.sessions.disconnect(b.rootSessionId, to.id, 'agent') ? { content: `Disconnected from "${to.title}".`, isError: false } : err(`You were not connected to "${to.title}".`)
+    }
+  }
+
+  return [listSessions, messageSession, disconnectSession]
 }

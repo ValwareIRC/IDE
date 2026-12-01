@@ -42,6 +42,7 @@ export function installGadgetBridge(): () => void {
           context: () => l.openContext(),
           welcome: () => l.openWelcome(),
           mission: () => l.openMission(),
+          started: () => l.openStarted(),
           work: () => l.openWork(),
           searchChats: () => l.openSearchChats(),
           prs: () => l.openPrs(),

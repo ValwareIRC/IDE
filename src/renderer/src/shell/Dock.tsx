@@ -51,6 +51,8 @@ import { SpecPanel } from '@/panels/spec/SpecPanel'
 import { ToursPanel } from '@/panels/tour/Tour'
 import { CatchUpPanel } from '@/panels/catchup/CatchUp'
 import { MissionPanel } from '@/panels/mission/Mission'
+import { StartedPanel } from '@/panels/started/Started'
+import { RoomPanel } from '@/panels/room/Room'
 import { WorkPane } from '@/panels/agent/Turns'
 import { ConversationSearch } from '@/panels/search/ConversationSearch'
 import { PullRequestsPanel } from '@/panels/prs/PullRequests'
@@ -60,7 +62,7 @@ import { FileIcon } from '@/components/FileIcon'
 import { cx } from '@/lib/format'
 import { ErrorBoundary } from '@/components/ErrorBoundary'
 import { copyText } from '@/lib/copy'
-import { Footprints, GitPullRequest, TextSearch, Gauge, ListTodo, Split, BookCheck, Clock3, Coffee, Compass, Radar, LayoutDashboard, FlaskConical, Globe, LocateFixed, Replace, Box, CircleAlert, Columns3, GitCompare, GitMerge, History as HistoryIcon, Layers, Workflow, ListChecks, Map as MapIcon, Puzzle, Settings, Sparkle, TerminalSquare, BarChart3 } from 'lucide-react'
+import { Cpu, MessagesSquare, Footprints, GitPullRequest, TextSearch, Gauge, ListTodo, Split, BookCheck, Clock3, Coffee, Compass, Radar, LayoutDashboard, FlaskConical, Globe, LocateFixed, Replace, Box, CircleAlert, Columns3, GitCompare, GitMerge, History as HistoryIcon, Layers, Workflow, ListChecks, Map as MapIcon, Puzzle, Settings, Sparkle, TerminalSquare, BarChart3 } from 'lucide-react'
 
 const THEME: DockviewTheme = { name: 'prism', className: 'dockview-theme-prism', colorScheme: 'dark', gap: 6 }
 /** Each project keeps its own arrangement of tabs, so switching back brings your work back. */
@@ -82,6 +84,7 @@ export type Params = {
   /** Changes on every "open settings at…" request, so asking for the same page twice still switches to it. */
   at?: number
   sessionId?: string
+  roomId?: string
   gadgetId?: string
   reviewId?: string
   refactorId?: string
@@ -232,6 +235,20 @@ function RefactorHost(p: IDockviewPanelProps<Params>): React.JSX.Element {
     </ErrorBoundary>
   )
 }
+function RoomHost(p: IDockviewPanelProps<Params>): React.JSX.Element {
+  return (
+    <ErrorBoundary label="Talking together">
+      <RoomPanel roomId={p.params.roomId ?? ''} />
+    </ErrorBoundary>
+  )
+}
+function StartedHost(): React.JSX.Element {
+  return (
+    <ErrorBoundary label="Running programs">
+      <StartedPanel />
+    </ErrorBoundary>
+  )
+}
 function MissionHost(): React.JSX.Element {
   return (
     <ErrorBoundary label="Mission control">
@@ -360,6 +377,8 @@ export const COMPONENTS = {
   tours: ToursHost,
   catchup: CatchUpHost,
   mission: MissionHost,
+  started: StartedHost,
+  room: RoomHost,
   tasks: TasksHost,
   multiverse: MultiverseHost,
   work: WorkHost,
@@ -478,6 +497,10 @@ function Tab(p: IDockviewPanelHeaderProps<Params>): React.JSX.Element {
       <Coffee size={13} className="accent" />
     ) : kind === 'mission' ? (
       <Gauge size={13} className="accent" />
+    ) : kind === 'started' ? (
+      <Cpu size={13} className="accent" />
+    ) : kind === 'room' ? (
+      <MessagesSquare size={13} className="accent" />
     ) : kind === 'prs' ? (
       <GitPullRequest size={13} className="accent" />
     ) : kind === 'searchChats' ? (
@@ -556,6 +579,8 @@ function applySaved(api: DockviewApi, raw: string | null): boolean {
     api.fromJSON(JSON.parse(raw))
     // a file opened from outside the project (by its full path) was only let in for that window's life
     for (const p of [...api.panels]) if (/^([a-z]:)?[\\/]/i.test((p.params as Params | undefined)?.path ?? '')) api.removePanel(p)
+    // a room lasts only while Prism runs, so its tab is not brought back
+    for (const p of [...api.panels]) if ((p.params as Params | undefined)?.kind === 'room') api.removePanel(p)
     if (api.totalPanels === 0) return false
     // layouts saved before a kind kept its page alive
     for (const p of api.panels) if (KEEP_ALIVE.has((p.params as Params | undefined)?.kind ?? '') && p.api.renderer !== 'always') p.api.setRenderer('always')
@@ -645,7 +670,9 @@ export function Dock(): React.JSX.Element {
         // a look-only tab takes the place of the previous one
         const stale = opts.preview ? api.panels.find((x) => (x.params as Params | undefined)?.preview && !isDirty(useEditor.getState().docs[(x.params as Params).path ?? ''])) : undefined
         const besideGroup = opts.beside ? api.getPanel(opts.beside)?.group : undefined
-        if (besideGroup) position = { referenceGroup: besideGroup, direction: 'right' }
+        const nearGroup = opts.near ? api.getPanel(opts.near.panel)?.group : undefined
+        if (nearGroup && opts.near) position = { referenceGroup: nearGroup, direction: opts.near.how }
+        else if (besideGroup) position = { referenceGroup: besideGroup, direction: 'right' }
         else if (stale) position = { referencePanel: stale.id, direction: 'within' }
         else if (opts.area === 'right') position = { direction: 'right' }
         else if (opts.area === 'bottom') {
@@ -653,7 +680,8 @@ export function Dock(): React.JSX.Element {
           position = bottom ? { referenceGroup: bottom, direction: 'within' } : center ? { referenceGroup: center, direction: 'below' } : { direction: 'below' }
         }
         else if (center) position = { referenceGroup: center, direction: 'within' }
-        api.addPanel({
+        const nearWidth = nearGroup && opts.near?.how === 'right' ? nearGroup.width : 0
+        const added = api.addPanel({
           id,
           component: opts.kind,
           title: opts.title ?? opts.kind,
@@ -666,6 +694,26 @@ export function Dock(): React.JSX.Element {
           inactive: opts.focus === false
         })
         if (stale) api.removePanel(stale)
+        // a panel opened beside another would take half of it; the room comes from the middle instead
+        if (nearGroup && nearWidth) {
+          try {
+            // what the two need beyond what they have, taken from the widest other groups first
+            let need = nearWidth + Math.min(480, nearWidth) - nearGroup.width - added.group.width
+            const others = api.groups.filter((g) => g !== nearGroup && g !== added.group).sort((a, b) => b.width - a.width)
+            for (const g of others) {
+              if (need <= 0) break
+              const give = Math.min(need, Math.max(0, g.width - 260))
+              if (give > 0) g.api.setSize({ width: g.width - give })
+              need -= give
+            }
+            // the room freed goes to the far side, the new panel; the conversation takes its own width back from it
+            // (in a narrow window, where there is not room for both, they share it evenly)
+            const pair = nearGroup.width + added.group.width
+            nearGroup.api.setSize({ width: Math.min(nearWidth, Math.max(pair - Math.min(480, nearWidth), Math.floor(pair / 2))) })
+          } catch {
+            /* the layout could not give that much room: it keeps the split it made */
+          }
+        }
       },
       close(id) {
         // Ctrl+W acts on the tab in front, which may be a second view of the file

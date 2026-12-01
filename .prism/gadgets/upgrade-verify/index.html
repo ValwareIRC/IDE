@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<link rel="stylesheet" href="prism-gadget://_sdk/base.css">
+<script src="prism-gadget://_sdk/prism.js"></script>
+<style>
+  *, *::before, *::after { box-sizing: border-box }
+  html, body { height: 100%; margin: 0 }
+  body { display: flex; flex-direction: column; gap: 10px; padding: 12px; overflow: hidden }
+  header { display: flex; gap: 10px; align-items: center; min-width: 0 }
+  .dot { width: 11px; height: 11px; border-radius: 50%; flex: 0 0 auto; background: #5a5a5a }
+  .dot.ok { background: var(--mint, #6ee7b7); box-shadow: 0 0 9px var(--mint, #6ee7b7) }
+  .dot.go { background: var(--accent) }
+  .dot.bad { background: var(--rose, #fb7185) }
+  .hd { min-width: 0; flex: 1 }
+  .big { font-size: 15px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+  .sm { font-size: 11px }
+  main { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 10px }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px }
+  .card { padding: 10px; min-width: 0 }
+  .k { font-size: 10px; letter-spacing: .08em; text-transform: uppercase; opacity: .5; margin-bottom: 5px }
+  .v { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+  pre { margin: 0; font-size: 11px; line-height: 1.5; white-space: pre-wrap; word-break: break-word; opacity: .8 }
+  .row { display: flex; flex-wrap: wrap; gap: 8px }
+</style>
+</head>
+<body>
+  <header>
+    <span class="dot" id="dot"></span>
+    <div class="hd">
+      <div class="big" id="headline">Looking&hellip;</div>
+      <div class="sm dim" id="sub"></div>
+    </div>
+  </header>
+  <div class="row"><button id="check">Check now</button></div>
+  <main>
+    <div class="grid">
+      <div class="card"><div class="k">Installed</div><div class="v" id="installed">&mdash;</div></div>
+      <div class="card"><div class="k">Running</div><div class="v" id="running">&mdash;</div></div>
+    </div>
+    <div class="card">
+      <div class="k">What the upgrade wrote</div>
+      <pre class="mono" id="log">nothing yet</pre>
+    </div>
+  </main>
+<script>
+  const $ = (id) => document.getElementById(id)
+  const clock = (ms) => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+  const HEAD = {
+    none: ['', 'No upgrade yet', ''],
+    worked: ['ok', 'Upgrade worked', ''],
+    failed: ['bad', 'Upgrade failed', ''],
+    mismatch: ['bad', 'Wrong version installed', ''],
+    stalled: ['bad', 'Upgrade stopped partway', ''],
+    going: ['go', 'Upgrading', '']
+  }
+
+  function render(s) {
+    if (!s) return
+    const [cls, text] = HEAD[s.verdict] || HEAD.none
+    $('dot').className = 'dot ' + cls
+    $('headline').textContent = text + (s.to && s.verdict !== 'none' ? ' — ' + s.to : '')
+    $('sub').textContent = s.log ? (s.from ? s.from + ' to ' + s.to + ', ' : '') + 'log written ' + clock(s.log.at) : ''
+    $('installed').textContent = s.installed || 'not found'
+    $('running').textContent = s.running ? 'yes, since ' + clock(s.runningSince) : 'no'
+    $('log').textContent = s.lines.length ? s.lines.join('\n') : 'nothing yet'
+  }
+
+  prism.ready(async () => {
+    render(await prism.call('state'))
+    prism.on('state', render)
+    $('check').onclick = async () => render(await prism.call('state'))
+  })
+</script>
+</body>
+</html>

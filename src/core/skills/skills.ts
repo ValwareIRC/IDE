@@ -25,6 +25,53 @@ export interface Skill extends SkillInfo {
 const MAX_BODY = 12_000
 const PROJECT_DIR = '.prism/skills'
 
+/**
+ * Comes with Prism: Facet 2, the language Valerie's OS writes apps in (its docs/facet2.md). The full spec,
+ * when the project has it, wins over this summary; the summary is the mistakes models make most.
+ */
+const FACET: Skill = {
+  name: 'facet',
+  description: "Writing or fixing Facet 2 apps (.facet files), the language Valerie's OS writes apps in",
+  when: ['facet', '.facet', 'facet app', 'facet file', 'facet 2'],
+  always: false,
+  scope: 'builtin',
+  path: '',
+  body: `Facet 2 is the language the OS's AI writes whole apps in: one \`.facet\` file is one app, run by the OS's own interpreter (not JavaScript, not HTML).
+
+Before writing any: if the project has \`docs/facet2.md\`, read it; it is the spec and wins over this page. \`tests/facet2/*.facet\` are working examples.
+
+## Shape
+\`\`\`
+app Name
+  data ...          one line each, live from the system, read-only
+  state ... end     names with starting values
+  derived ... end   computed names
+  fn name(args) ... end
+  view <markup> end
+  style <rules> end
+  component Name(params) ... end
+end
+\`\`\`
+Sections in that order; only \`view\` is required; \`fn\` and \`component\` may repeat.
+
+## The rules models break most
+- **Two closers, never mixed:** \`end\` closes code (app, state, derived, fn, if, for, view, style, component); \`</tag>\` or \`/>\` closes markup.
+- **Only \`set\` changes state, and only inside a fn:** \`set draft = ""\`. \`name = x\` without \`set\` is an error. Locals are \`let\`.
+- **\`if c then ... elseif ... else ... end\`** in fns; as an expression \`if c then a else b\` (no end, both branches).
+- **Effects only in fns:** \`fs.read/write/remove/rename/mkdir\`, \`app.open/close/notify\`, \`ask(q)\`, \`prompt(q, default)\`, timers \`after("name", ms, fnname)\` / \`every\` / \`cancel\`. The timer's third argument is the fn's *name*, not a call.
+- **Events are calls:** \`on:click="pick(n)"\`, \`on:input="typed(value)"\`. Two-way input is \`bind="draft"\`.
+- **Lists in the view:** \`<each in={shown} as="n" key={n.path} at="i"> ... </each>\` (key required and unique). Conditions: \`<if test={x}> ... <else/> ... </if>\`.
+- **Text joins:** \`"Lap {n}"\` or \`text(n)\`; text + number is an error. Mixing \`and\` and \`or\` needs parentheses.
+- **Looks come from the person's design:** colours, fonts and shadows must be \`token(accent)\`, \`token(surface)\`, \`token(text)\`, \`token(muted)\`, \`token(danger)\`, \`token(font-body)\`… A literal colour is an error. Sizes are plain numbers. Only the listed style properties exist (background color border radius padding margin gap width height grow font size weight shadow blur opacity align justify direction transition, and since 2.1 gradient glow depth scale move text upper line columns outline).
+- **For a good look in few words, use the built-in classes** before writing style: they are computed from the person's design (glass, frost, neon or paper). Surfaces \`card tile glass hero sunken outline raised floating\`; emphasis \`primary soft quiet danger success glow\`; shape \`pill circle\`; type \`title heading label subtle big mono\`; layout \`spread center left stack wrap fill grid2 grid3 grid4 tight airy\`; motion \`lift\`. Combine them: \`class="card lift"\`.
+- **Widgets:** \`<ring value={done} max={goal} label="water"/>\`, \`<progress value={read} max={pages}/>\`, \`<chart kind="bar" data={list} labels={list}/>\`, \`<avatar text="Valerie Liu"/>\`, \`<badge>3 new</badge>\`. \`tests/facet2/daybook.facet\` uses them all.
+- **No eval, no names built from text, no macros, no silent coercion.**
+- \`id="..."\` only where a patch or a style must find the element; patches address ids.
+
+## Checking
+If a \`facet\` command exists, \`facet check <file>\` reports every error at once with the corrected line, and \`facet fmt\` writes the canonical layout. Prism's check_project runs \`facet check\` on the project's .facet files when the command is there. Fix every error it names before saying the app is done.`
+}
+
 /** Comes with Prism: how to write skills and tools, loaded only when the user asks for one. */
 const EXTENDING: Skill = {
   name: 'extending-prism',
@@ -118,6 +165,7 @@ export async function loadSkills(ws: Workspace, personalDir: string): Promise<Sk
     }
   }
   if (!out.some((x) => x.name === EXTENDING.name)) out.push(EXTENDING)
+  if (!out.some((x) => x.name === FACET.name)) out.push(FACET)
   return out.sort((a, b) => a.name.localeCompare(b.name))
 }
 

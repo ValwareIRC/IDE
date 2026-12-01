@@ -1,5 +1,5 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Image as ImageIcon, ArrowDown, ArrowLeft, Brain, Clock3, Radar, Eye, EyeOff, FileDiff, History, MoreHorizontal, Paperclip, Plus, GitBranch, Wallet, RotateCcw, Scale, Shrink, Sparkles, Trash2, Square, Undo2, X } from 'lucide-react'
+import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { Image as ImageIcon, ArrowDown, ArrowLeft, Brain, Check, Clock3, Radar, Eye, EyeOff, FileDiff, History, MoreHorizontal, Paperclip, Plus, GitBranch, Wallet, RotateCcw, Scale, Shrink, Sparkles, Trash2, Square, Undo2, X } from 'lucide-react'
 import type { GadgetIdea, LearnOffer, ModelRef, TranscriptItem } from '@shared/types'
 import { useSessions, type ChangedFile, type LiveRun, type Queued } from '@/state/sessions'
 import { useApp, isClaude, modelKey, modelLabel, thoughtIsSummary } from '@/state/app'
@@ -33,6 +33,10 @@ import { matchItems, terms, type ConvPart } from '@shared/convSearch'
 import { readAloud, useReading } from '@/lib/speech'
 import { copyText } from '@/lib/copy'
 import { useCall } from '@/lib/call'
+import { markThreads, openThread, selectedInAnswer, startThread, threadAt, unmarkThreads, useThreads } from '@/lib/threads'
+import { AnswerThreads, SelectionBubble, ThreadPlace } from './Threads'
+import { A2uiCards } from './A2ui'
+import { a2uiShownText, isA2uiEvent } from '@shared/a2ui'
 
 const NO_ITEMS: TranscriptItem[] = []
 const NO_CHECKPOINTS: never[] = []
@@ -89,11 +93,34 @@ export function AgentPanel({ sessionId }: { sessionId?: string }): React.JSX.Ele
   const loading = useSessions((s) => (active ? !!s.loading[active] : false))
   const [limit, setLimit] = useState(drawn)
   useEffect(() => setLimit(drawn), [active, drawn])
+  const [threadOf, setThreadOf] = useState<{ itemId: string; quote: string } | null>(null)
   useEffect(() => {
     setSideOf(null)
-    if (active) void prism.sessions.extras(active).then((x) => setSideOf(x.sideOf ?? null)).catch(() => {})
+    setThreadOf(null)
+    if (active)
+      void prism.sessions
+        .extras(active)
+        .then((x) => {
+          setSideOf(x.sideOf ?? null)
+          setThreadOf(x.thread ?? null)
+        })
+        .catch(() => {})
   }, [active])
   const mainTitle = useSessions((s) => (sideOf ? s.sessions.find((x) => x.id === sideOf)?.title : undefined))
+
+  // ---- threads on parts of this conversation's answers
+  const panelId = sessionId ? `agent:${sessionId}` : 'agent'
+  const threadPlace = useMemo(() => ({ sessionId: active ?? null, panel: panelId }), [active, panelId])
+  const threads = useThreads((s) => (active ? s.of[active] : undefined))
+  useEffect(() => {
+    if (active) void useThreads.getState().load(active)
+  }, [active])
+  // mark the words each thread is about, again whenever the answers are redrawn
+  useEffect(() => {
+    const raf = requestAnimationFrame(() => markThreads(panelId, scrollRef.current, threads ?? []))
+    return () => cancelAnimationFrame(raf)
+  })
+  useEffect(() => () => unmarkThreads(panelId), [panelId])
 
   useEffect(() => {
     if (active) {
@@ -379,9 +406,15 @@ export function AgentPanel({ sessionId }: { sessionId?: string }): React.JSX.Ele
         {live?.running && <div className="shimmer-bar" />}
         {active && sideOf && (
           <div className="side-banner">
-            <span className="grow truncate">
-              Side chat of <b>{mainTitle ?? 'another conversation'}</b>: that one is untouched.
-            </span>
+            {threadOf ? (
+              <span className="grow truncate" title={threadOf.quote}>
+                Thread about “{threadOf.quote.replace(/\s+/g, ' ').slice(0, 60)}” in <b>{mainTitle ?? 'another conversation'}</b>: that one is untouched.
+              </span>
+            ) : (
+              <span className="grow truncate">
+                Side chat of <b>{mainTitle ?? 'another conversation'}</b>: that one is untouched.
+              </span>
+            )}
             <button className="btn sm primary" disabled={!!live?.running} onClick={() => bringBack(active, sideOf)} title="Put this side chat's latest answer in that conversation's message box">
               Bring it back
             </button>
@@ -501,7 +534,19 @@ export function AgentPanel({ sessionId }: { sessionId?: string }): React.JSX.Ele
           focusKey={find.focus}
         />
       )}
-      <div className="transcript" ref={scrollRef} tabIndex={-1}>
+      <ThreadPlace.Provider value={threadPlace}>
+      <SelectionBubble root={scrollRef} />
+      <div
+        className="transcript"
+        ref={scrollRef}
+        tabIndex={-1}
+        onClick={(e) => {
+          // a click on words a thread is about opens that thread (not when the click was the end of selecting)
+          if (!window.getSelection()?.isCollapsed) return
+          const t = threadAt(panelId, e.clientX, e.clientY)
+          if (t) openThread(t, panelId)
+        }}
+      >
         {loading && (
           <div className="loading-row">
             <span className="spinner" />
@@ -555,7 +600,10 @@ export function AgentPanel({ sessionId }: { sessionId?: string }): React.JSX.Ele
         {classic &&
           rows.map((g, i) =>
           g.kind === 'files' ? (
-            <AttachmentList key={'f' + g.items[0]!.id} sessionId={active} items={g.items} />
+            <div key={'f' + g.items[0]!.id}>
+              <A2uiCards sessionId={active} items={g.items} />
+              <AttachmentList sessionId={active} items={g.items} />
+            </div>
           ) : g.kind === 'tools' ? (
             <div className="tool-group" key={`g${i}`}>
               {g.items.map((it) => (
@@ -585,6 +633,7 @@ export function AgentPanel({ sessionId }: { sessionId?: string }): React.JSX.Ele
           <div className="run-note">{live.lastReason === 'aborted' ? 'stopped' : live.lastReason === 'max-steps' ? 'step limit reached' : live.lastReason === 'budget' ? 'paused: budget reached' : live.lastReason === 'stuck' ? 'stopped: it was going round in circles' : 'ended with an error'}</div>
         )}
       </div>
+      </ThreadPlace.Provider>
 
       {!stuck && (
         <div className="to-latest-anchor">
@@ -780,6 +829,8 @@ function groupItems(items: TranscriptItem[]): Group[] {
       const last = out[out.length - 1]
       if (last && last.kind === 'tools') last.items.push(it)
       else out.push({ kind: 'tools', items: [it] })
+      // an interface shows where it was sent, not at the end of the turn: the agent may still be working below it
+      if (it.meta?.['a2ui'] && !it.isError) out.push({ kind: 'files', items: [it] })
     } else if (it.kind === 'assistant' && !it.text.trim() && !it.reasoning) {
       continue
     } else {
@@ -917,23 +968,40 @@ function ItemView({
       )
     }
     if (item.kind === 'assistant') {
+      if (picked && place.sessionId) {
+        const { sessionId: sid, panel } = place
+        const s = picked
+        out.unshift({ label: 'Start a thread on this', onClick: () => void startThread(sid, item.id, s, panel) })
+      }
       out.push({ label: 'Regenerate', disabled: !canRewind, onClick: onRegenerate })
       out.push({ label: 'Branch from here (a new session that carries on from this answer)', onClick: () => void branchFrom(item.id) })
     }
     return out
   }
+  const place = useContext(ThreadPlace)
+  // words selected in this answer when the menu opened: they can start a thread
+  const [picked, setPicked] = useState<string | null>(null)
   const ctx = (e: React.MouseEvent): void => {
     e.preventDefault()
+    const s = item.kind === 'assistant' ? selectedInAnswer(e.currentTarget.closest('.transcript') as HTMLElement | null) : null
+    setPicked(s && s.itemId === item.id ? s.quote : null)
     setMenu({ x: e.clientX, y: e.clientY })
   }
   const menuEl = menu ? <ContextMenu x={menu.x} y={menu.y} entries={entries()} onClose={() => setMenu(null)} /> : null
   switch (item.kind) {
     case 'user':
+      // pressing something in an interface is not a chat bubble: a small note of what was chosen
+      if (isA2uiEvent(item.text))
+        return (
+          <div className="a2ui-chosen" data-item={item.id}>
+            <Check size={11} aria-hidden /> {a2uiShownText(item.text)}
+          </div>
+        )
       return (
         <div className="msg-user-wrap" data-item={item.id} onContextMenu={ctx}>
           {menuEl}
           <div className="msg-user">
-            {item.text}
+            {a2uiShownText(item.text)}
             {item.attachments.length > 0 && (
               <div className="attach-row">
                 {item.attachments.map((a) => (
@@ -1011,6 +1079,7 @@ function ItemView({
               />
             )}
           </div>
+          <AnswerThreads itemId={item.id} />
         </div>
       )
     case 'system':

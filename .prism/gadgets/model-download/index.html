@@ -1,0 +1,162 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<link rel="stylesheet" href="prism-gadget://_sdk/base.css">
+<script src="prism-gadget://_sdk/prism.js"></script>
+<style>
+*, *::before, *::after { box-sizing: border-box }
+html, body { height: 100%; margin: 0 }
+body { display: flex; flex-direction: column; font-size: 13px; overflow: hidden }
+
+header { display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  padding: 10px 12px; border-bottom: 1px solid var(--line, #262a33); flex: none }
+header .title { font-weight: 600; margin-right: auto }
+.free { font-size: 11px; opacity: .6; white-space: nowrap }
+.free.tight { color: var(--amber, #ffc46b); opacity: 1 }
+
+main { flex: 1; min-height: 0; overflow: auto; padding: 10px 12px;
+  display: flex; flex-direction: column; gap: 10px }
+
+.model { border: 1px solid var(--line, #262a33); border-radius: 10px;
+  background: rgba(255,255,255,.02); padding: 11px 12px; min-width: 0 }
+.model .top { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; min-width: 0 }
+.model .n { font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.model .what { font-size: 11px; opacity: .55; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 120px }
+.model .pct { margin-left: auto; font-variant-numeric: tabular-nums; font-weight: 600; white-space: nowrap }
+
+.bar { height: 8px; border-radius: 5px; background: rgba(255,255,255,.07);
+  margin: 9px 0 7px; overflow: hidden }
+.bar i { display: block; height: 100%; border-radius: 5px; background: var(--accent, #8ad8ff);
+  transition: width .5s linear }
+.model.done .bar i { background: var(--mint, #7ee8c3) }
+.model.stopped .bar i { background: var(--amber, #ffc46b) }
+
+.facts { display: flex; gap: 12px; flex-wrap: wrap; font-size: 11.5px; opacity: .75 }
+.facts b { font-weight: 600; opacity: 1; font-variant-numeric: tabular-nums }
+.row { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px }
+
+.server { display: flex; align-items: center; gap: 9px; flex-wrap: wrap;
+  padding: 10px 12px; border-top: 1px solid var(--line, #262a33); flex: none }
+.dot { width: 9px; height: 9px; border-radius: 50%; background: #4b515e; flex: none }
+.dot.up { background: var(--mint, #7ee8c3) }
+.dot.starting { background: var(--amber, #ffc46b); animation: blink 1s ease-in-out infinite }
+@keyframes blink { 50% { opacity: .25 } }
+.server .s { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+.server .sp { flex: 1 1 auto }
+.empty { opacity: .6; text-align: center; padding: 24px 0 }
+</style>
+</head>
+<body>
+<header>
+  <span class="title">Model download</span>
+  <span class="free" id="free"></span>
+</header>
+<main id="list"><div class="empty">Looking…</div></main>
+<div class="server">
+  <span class="dot" id="dot"></span>
+  <span class="s" id="server">Checking the music server…</span>
+  <span class="sp"></span>
+  <button id="startServer">Start it</button>
+</div>
+
+<script>
+const list = document.getElementById('list')
+let shown = null
+
+const gb = (n) => (n / 1e9).toFixed(2) + ' GB'
+const mbs = (n) => (n / 1e6).toFixed(1) + ' MB/s'
+function clock(s) {
+  if (!s || !isFinite(s)) return '—'
+  const m = Math.floor(s / 60)
+  if (m < 1) return Math.round(s) + ' seconds'
+  if (m < 60) return m + ' minute' + (m === 1 ? '' : 's')
+  return Math.floor(m / 60) + 'h ' + (m % 60) + 'm'
+}
+
+function draw(s) {
+  shown = s
+  const free = document.getElementById('free')
+  free.textContent = gb(s.free) + ' free'
+  free.className = 'free' + (s.free < 15e9 ? ' tight' : '')
+
+  list.innerHTML = ''
+  if (!s.models.length) {
+    list.innerHTML = '<div class="empty">Nothing to download.</div>'
+  }
+  for (const m of s.models) {
+    const pct = m.total ? Math.min(100, (m.bytes / m.total) * 100) : 0
+    const el = document.createElement('div')
+    el.className = 'model ' + (m.done ? 'done' : m.running ? 'going' : 'stopped')
+    el.innerHTML =
+      '<div class="top"><span class="n"></span><span class="what"></span><span class="pct"></span></div>' +
+      '<div class="bar"><i></i></div><div class="facts"></div><div class="row"></div>'
+    el.querySelector('.n').textContent = m.name
+    el.querySelector('.what').textContent = m.what
+    el.querySelector('.pct').textContent = m.done ? 'ready' : m.total ? Math.floor(pct) + '%' : '—'
+    el.querySelector('.bar i').style.width = (m.done ? 100 : pct) + '%'
+
+    const facts = el.querySelector('.facts')
+    const fact = (label, value) => {
+      const span = document.createElement('span')
+      const b = document.createElement('b')
+      b.textContent = value
+      span.append(b, ' ' + label)
+      facts.appendChild(span)
+    }
+    fact(m.total ? 'of ' + gb(m.total) : 'so far', gb(m.bytes))
+    if (m.running) {
+      fact('coming down', m.rate ? mbs(m.rate) : 'starting…')
+      if (m.rate) fact('left', clock(m.eta))
+    } else if (!m.done) {
+      const span = document.createElement('span')
+      span.textContent = 'not downloading'
+      facts.appendChild(span)
+    }
+
+    const row = el.querySelector('.row')
+    if (!m.done) {
+      const go = document.createElement('button')
+      go.className = m.running ? '' : 'primary'
+      go.textContent = m.running ? 'Stop' : m.bytes > 0 ? 'Resume' : 'Download'
+      go.onclick = () => void act(m.running ? 'halt' : 'begin', m.id, go)
+      row.appendChild(go)
+    }
+    if (m.done && !s.comfy.up) {
+      const note = document.createElement('span')
+      note.style.cssText = 'font-size:11.5px;opacity:.6;align-self:center'
+      note.textContent = 'Ready. ' + m.needs + ' has to be running to use it.'
+      row.appendChild(note)
+    }
+    list.appendChild(el)
+  }
+
+  const dot = document.getElementById('dot')
+  dot.className = 'dot' + (s.comfy.up ? ' up' : s.comfy.starting ? ' starting' : '')
+  document.getElementById('server').textContent = s.comfy.up
+    ? 'Music server running' + (s.comfy.device ? ' on ' + s.comfy.device : '') +
+      (s.comfy.vramTotal ? ' · ' + gb(s.comfy.vramFree) + ' of ' + gb(s.comfy.vramTotal) + ' graphics memory free' : '')
+    : s.comfy.starting ? 'Music server starting, this takes a minute' : 'Music server not running'
+  const btn = document.getElementById('startServer')
+  btn.hidden = s.comfy.up || s.comfy.starting
+}
+
+async function act(method, id, button) {
+  button.disabled = true
+  try { draw(await prism.call(method, { id })) }
+  catch (e) { prism.ui.toast('That did not work', String(e.message || e)) }
+  finally { button.disabled = false }
+}
+
+document.getElementById('startServer').onclick = async (e) => {
+  e.target.disabled = true
+  try { draw(await prism.call('comfy')) }
+  catch (err) { prism.ui.toast('Could not start it', String(err.message || err)); e.target.disabled = false }
+}
+
+prism.on('state', draw)
+prism.ready(async () => draw(await prism.call('state')))
+</script>
+</body>
+</html>

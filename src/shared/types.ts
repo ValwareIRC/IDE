@@ -168,6 +168,8 @@ export interface Settings {
     selfRepair: boolean
     /** How many times in a row the agent may be woken by news (a finished job, a timer, a helper) before it waits for the user. */
     wakeLimit: number
+    /** Messages between agents in a room before it waits for the user; 0 never. */
+    roomLimit?: number
     /** Longest a shell command may run before it is stopped, in seconds (background commands are not limited). */
     shellTimeoutSec: number
     /** How many times a failed model call is tried again before giving up or switching to the fallback model. */
@@ -286,6 +288,8 @@ export interface Settings {
      * every request on the page takes part in every redraw.
      */
     drawn: number
+    /** Where a thread on a selected part of an answer opens: beside the conversation, under the answer, or as a tab of its own. */
+    threads?: 'side' | 'under' | 'tab'
   }
   /** The Prism phone app: paired devices reach this Prism directly (port) or through a relay (its address). */
   remote: { enabled: boolean; port: number; relay: string; /** Ask the home router to open the port (UPnP / NAT-PMP). */ upnp: boolean }
@@ -315,6 +319,11 @@ export interface Settings {
   }
   /** The face shown during a call. path: a .vrm of your own; empty is the one that comes with Prism. */
   face: { enabled: boolean; path: string }
+  /**
+   * When Prism runs on Valerie's OS: which of the companion's things it follows (docs/ai/os-companion.md).
+   * Each is a default that needs no setup; turning one off keeps Prism's own.
+   */
+  companion?: { model: boolean; persona: boolean; voice: boolean; face: boolean; memory: boolean; look?: boolean }
   /** Claude Code on this computer, used for "Claude Agent" sessions. path null = find it. */
   /** helpers: Claude may start helpers and fleets on Prism's other models (GLM and the rest), through Prism. */
   claude: { enabled: boolean; path: string | null; helpers?: boolean }
@@ -344,6 +353,8 @@ export interface AppInfo {
   userData: string
   encryptionAvailable: boolean
   homeDir: string
+  /** On Valerie's OS, following its look: the OS draws the window frame, so Prism draws no window buttons. */
+  osFrame?: boolean
 }
 
 // ---------------------------------------------------------------- workspace / fs
@@ -609,10 +620,20 @@ export interface SessionWorktree {
   base: string
 }
 
+/** Where a thread came from: an answer, and the words in it the thread is about. */
+export interface SessionThread {
+  itemId: string
+  quote: string
+}
+
 /** What the user added to one session's context. */
 export interface SessionExtras {
   /** A side chat: the conversation it branched off to answer a passing question. */
   sideOf?: string | null
+  /** A thread: the answer (an item of `sideOf`) and the part of it that was selected to start it. */
+  thread?: SessionThread | null
+  /** The threads started on parts of this conversation's answers. */
+  threads?: Array<SessionThread & { id: string }>
   /** Set when the session works in its own copy instead of the project folder. */
   worktree?: SessionWorktree | null
   /** Workspace-relative files sent to the model, with their current content, on every turn. */
@@ -623,6 +644,8 @@ export interface SessionExtras {
   skills?: string[]
   /** Outside tool sources (MCP servers, gadgets) brought in with load_tools; they stay for the rest of the session. */
   toolSources?: string[]
+  /** The gadgets this conversation set up or drove, and when: what they have to say comes back here. */
+  gadgetsUsed?: Record<string, number>
   /** Set once the session has talked to Claude Code. */
   claude?: ClaudeSessionState | null
   /** How hard Claude is asked to think in this session; null leaves it to Claude. */
@@ -695,6 +718,14 @@ export interface BackgroundState {
   jobs: Array<{ id: string; command: string; startedAt: number; watching: string[] }>
   timers: Wakeup[]
   helpers: Array<{ name: string; task: string; running: boolean; startedAt: number; isolated: boolean }>
+  /** Other sessions this one is connected to (the user allowed them to talk), until one side hangs up. */
+  links: Array<{ id: string; title: string; project: string; since: number }>
+  /** Other conversations asking to talk with this one, waiting for the user to let them in. */
+  incoming?: Array<{ id: string; from: string; fromTitle: string; fromProject: string; text: string; at: number }>
+  /** Conversations this one asked to talk with, waiting for the user there. */
+  asking?: Array<{ id: string; to: string; toTitle: string; toProject: string; at: number }>
+  /** The room it shares with the ones it is connected to (main/rooms.ts). */
+  room?: string | null
   /** Automatic wake-ups in a row since the user last wrote. */
   wakes: number
   wakeLimit: number
@@ -831,6 +862,8 @@ export interface RemoteInfo {
   relay: { url: string; connected: boolean; error: string | null } | null
   devices: RemoteDevice[]
   connected: number
+  /** When a phone last asked for something (0: not since Prism started). */
+  lastUsed?: number
   pairing: { code: string; until: number; qr: string } | null
   outside: RemoteOutside
   error: string | null

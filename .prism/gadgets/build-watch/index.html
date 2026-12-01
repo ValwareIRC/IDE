@@ -1,0 +1,117 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<link rel="stylesheet" href="prism-gadget://_sdk/base.css">
+<script src="prism-gadget://_sdk/prism.js"></script>
+<style>
+  *, *::before, *::after { box-sizing: border-box }
+  html, body { height: 100%; margin: 0 }
+  body { display: flex; flex-direction: column; gap: 10px; padding: 12px; overflow: hidden }
+  header { display: flex; gap: 10px; align-items: center; min-width: 0 }
+  .dot { width: 11px; height: 11px; border-radius: 50%; flex: 0 0 auto; background: #5a5a5a }
+  .dot.go { background: var(--accent); box-shadow: 0 0 9px var(--accent) }
+  .dot.ok { background: var(--mint, #6ee7b7); box-shadow: 0 0 9px var(--mint, #6ee7b7) }
+  .dot.bad { background: var(--rose, #fb7185) }
+  .hd { min-width: 0; flex: 1 }
+  .big { font-size: 15px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+  .sm { font-size: 11px }
+  .row { display: flex; flex-wrap: wrap; gap: 8px }
+  .row button { flex: 0 1 auto }
+  main { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; gap: 10px }
+  .card { padding: 10px; min-width: 0 }
+  .k { font-size: 10px; letter-spacing: .08em; text-transform: uppercase; opacity: .5; margin-bottom: 5px }
+  .v { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap }
+  pre { margin: 6px 0 0; font-size: 11px; line-height: 1.45; white-space: pre-wrap; word-break: break-word; max-height: 190px; overflow: auto; opacity: .8 }
+  footer { font-size: 11px; opacity: .4; line-height: 1.4 }
+</style>
+</head>
+<body>
+  <header>
+    <span class="dot" id="dot"></span>
+    <div class="hd">
+      <div class="big" id="headline">Looking&hellip;</div>
+      <div class="sm dim" id="sub"></div>
+    </div>
+  </header>
+
+  <div class="row">
+    <button class="primary" id="go">Build</button>
+    <button id="stop">Stop</button>
+  </div>
+
+  <main>
+    <div class="card">
+      <div class="k">Installer</div>
+      <div class="v" id="inst">&mdash;</div>
+      <div class="sm dim" id="instWhen" style="margin-top:6px"></div>
+    </div>
+    <div class="card">
+      <div class="k">Latest output</div>
+      <pre id="out" class="mono">nothing yet</pre>
+    </div>
+  </main>
+
+  <footer>The build runs in this panel's own process, so a turn ending cannot kill it.</footer>
+
+<script>
+  const $ = (id) => document.getElementById(id)
+  const mb = (n) => (n / 1e6).toFixed(1) + ' MB'
+  const clock = (ms) => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+
+  function mins(from, to) {
+    const m = Math.max(0, (to || Date.now()) - from) / 60000
+    if (m < 1) return Math.round(m * 60) + ' seconds'
+    return m.toFixed(1) + ' minutes'
+  }
+
+  let latest = null
+
+  function render(s) {
+    if (!s) return
+    latest = s
+
+    const good = s.code === 0 && !!s.installer
+    $('dot').className = 'dot ' + (s.running ? 'go' : !s.startedAt ? '' : s.stopped ? '' : good ? 'ok' : 'bad')
+    $('headline').textContent = s.running
+      ? 'Building ' + (s.version || '')
+      : !s.startedAt
+        ? (s.installer ? s.version + ' is built' : 'Not building')
+        : s.stopped
+          ? 'Build stopped'
+          : good
+            ? 'Built ' + s.version
+            : 'Build failed'
+    $('sub').textContent = s.running
+      ? mins(s.startedAt, 0) + ' so far, since ' + clock(s.startedAt)
+      : s.startedAt
+        ? 'it took ' + mins(s.startedAt, s.endedAt)
+        : (s.version ? 'the project is at ' + s.version : '')
+
+    $('go').disabled = !!s.running
+    $('stop').disabled = !s.running
+
+    if (s.installer) {
+      $('inst').textContent = s.installer.name
+      $('inst').title = s.installer.name
+      $('instWhen').textContent = mb(s.installer.size) + ', ' + clock(s.installer.at)
+    } else {
+      $('inst').textContent = 'none for ' + (s.version || 'this version') + ' yet'
+      $('inst').title = ''
+      $('instWhen').textContent = s.newest ? 'newest there is ' + s.newest.name + ', ' + clock(s.newest.at) : ''
+    }
+
+    $('out').textContent = (s.lines || []).join('\n') || 'nothing yet'
+  }
+
+  prism.ready(async () => {
+    render(await prism.call('state'))
+    prism.on('state', render)
+    $('go').onclick = async () => render(await prism.call('begin'))
+    $('stop').onclick = async () => render(await prism.call('halt'))
+    // the elapsed time goes stale on its own, so it is redrawn without asking again
+    setInterval(() => render(latest), 1000)
+  })
+</script>
+</body>
+</html>

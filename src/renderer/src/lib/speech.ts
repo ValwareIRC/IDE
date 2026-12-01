@@ -7,6 +7,29 @@
 import { create } from 'zustand'
 import { prism } from './ipc'
 
+// On Valerie's OS the companion's voice speaks instead, on the OS's own speaker (main/companion.ts), and
+// the mouth moves to how loud the OS says it is.
+let osVoice = false
+const checkOsVoice = (): void => {
+  if (!prism.companion || window.__prismMobile) return
+  void prism.companion.usesVoice().then((on) => (osVoice = on)).catch(() => {})
+}
+checkOsVoice()
+prism.settings?.onChanged?.(checkOsVoice)
+prism.companion?.onFace((e) => {
+  if (e.type !== 'speaking' || !osVoice) return
+  speechBeat.at = Date.now()
+  speechBeat.source = 'sound'
+  speechBeat.level = e.level
+  speechBeat.f1 = e.f1
+  speechBeat.f2 = e.f2
+})
+
+/** Lines go to the OS's voice rather than being made and played here. */
+export function speaksOnOs(): boolean {
+  return osVoice
+}
+
 /** Code, paths and punctuation soup are for reading, not for hearing. */
 export function forSpeech(markdown: string): string {
   return (
@@ -186,6 +209,11 @@ export async function speak(text: string): Promise<void> {
   if (window.__prismMobile) return phoneSpeak(words)
 
   stopSpeaking()
+  if (osVoice) {
+    await prism.companion.speak(words).catch(() => {})
+    speechBeat.level = 0
+    return
+  }
 
   // The desktop's own voice, which inside Electron is the only one there is.
   let why = ''
@@ -226,6 +254,7 @@ export async function speak(text: string): Promise<void> {
 
 export function stopSpeaking(): void {
   current = null
+  if (osVoice) void prism.companion.stop().catch(() => {})
   if (playing) {
     const source = playing
     playing = null

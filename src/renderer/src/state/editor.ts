@@ -181,3 +181,10 @@ export const useEditor = create<EditorState>((set, get) => ({
 export function isDirty(doc: OpenDoc | undefined): boolean {
   return !!doc && doc.content !== doc.savedContent
 }
+
+// A file open in a tab that another program changes (Blender, a game, a formatter, git) is read again.
+// What was typed and not saved stays in the tab; reload keeps it.
+prism.fs.onChanged((changes) => {
+  const st = useEditor.getState()
+  for (const c of changes) if (c.type !== 'delete' && st.docs[c.path]) void st.reload(c.path)
+})

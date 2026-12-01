@@ -3,7 +3,7 @@ import { asClient, type Host, type Shared } from './host'
 import { githubRepo } from '@core/review/prs'
 import type { PhoneRemote } from './phone'
 import { app, type BrowserWindow } from 'electron'
-import { existsSync, mkdirSync } from 'node:fs'
+import { existsSync, mkdirSync, watch, type FSWatcher } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'node:path'
@@ -104,15 +104,17 @@ export class Services {
       // gadgets saved in a project are folders on this computer's disk: a folder on another computer has none
       workspace: () => (this.workspace && placeOf(this.workspace.root).kind !== 'ssh' ? this.workspace : null),
       send: (ch, payload) => this.send(ch, payload),
-      agentSend: (text) => this.agent.sendToCurrent(text),
+      agentSend: (text, gadget, fromPanel) => this.agent.sendFromGadget(text, gadget, fromPanel),
+      usedBy: (id, sessionId) => this.agent.noteGadgetUser(id, sessionId),
       capture: (id) => this.captureGadget(id),
       inspect: (id) => this.inspectGadget(id),
       suggest: (sessionId, idea) => this.agent.suggestGadget(sessionId, idea),
       failed: (id, error, log) => void this.agent.repair({ kind: 'gadget', name: id }, `${error}\n\nRecent log:\n${log.join('\n')}`).catch(() => {}),
-      attach: (path, note, from) => this.agent.attachToCurrent(path, note, from),
+      attach: (path, note, from, gadgetId) => this.agent.attachToCurrent(path, note, from, gadgetId),
       notify: (title, body) => this.send(CH.Notice, { sessionId: '', title, body }),
       capturePage: (url, o) => this.preview.capture(url, o),
-      secrets: { get: (key) => this.vault.get(key), set: (key, value) => (value == null ? this.vault.delete(key) : this.vault.set(key, value)) }
+      secrets: { get: (key) => this.vault.get(key), set: (key, value) => (value == null ? this.vault.delete(key) : this.vault.set(key, value)) },
+      models: { list: () => this.agent.gadgetModels(), run: (g, req, onEvent, signal) => this.agent.gadgetRun(g, req, onEvent, signal) }
     })
     this.automations = new AutomationManager({
       root: () => this.workspace?.root ?? null,
@@ -204,7 +206,45 @@ export class Services {
 
   /** Let the editor and previews in this window open a file from outside the project. Only Prism's own launch handling calls this. */
   allowOutside(abs: string): void {
-    this.outside.add(resolve(abs).toLowerCase())
+    const key = resolve(abs).toLowerCase()
+    if (this.outside.has(key)) return
+    this.outside.add(key)
+    this.watchOutside(abs)
+  }
+
+  /** Watchers on the folders of files opened from outside, so a tab follows changes made by other programs (Blender, a game). */
+  private outsideWatch = new Map<string, FSWatcher>()
+
+  private watchOutside(abs: string): void {
+    const full = resolve(abs)
+    const dir = dirname(full)
+    const key = dir.toLowerCase()
+    if (this.outsideWatch.has(key)) return
+    try {
+      const pending = new Map<string, ReturnType<typeof setTimeout>>()
+      const w = watch(dir, { persistent: false }, (_ev, name) => {
+        if (!name) return
+        const file = join(dir, name.toString())
+        if (!this.outside.has(file.toLowerCase())) return
+        // a save often comes as several events: one notice when it settles
+        clearTimeout(pending.get(file))
+        pending.set(
+          file,
+          setTimeout(() => {
+            pending.delete(file)
+            // the window knows the file by the path it was opened with, folders written with /
+            this.send(CH.FsChanged, [{ type: existsSync(file) ? 'update' : 'delete', path: file.split(sep).join('/') }])
+          }, 250)
+        )
+      })
+      w.on('error', () => {
+        w.close()
+        this.outsideWatch.delete(key)
+      })
+      this.outsideWatch.set(key, w)
+    } catch {
+      /* a folder that cannot be watched: the tab just does not follow */
+    }
   }
 
   /** The file's full path when it is one the user opened from outside the project; else null. */
@@ -357,6 +397,9 @@ export class Services {
   defaultModel(): ModelRef | null {
     const s = this.settings.get()
     if (s.roles.lead && this.usable(s.roles.lead)) return s.roles.lead
+    // on Valerie's OS, its own AI works with no setup, so it leads until another is chosen
+    const os = this.shared.companion.preferredModel()
+    if (os) return os
     const pick = (ms: ModelInfo[]): ModelInfo | undefined =>
       ms.find((m) => m.favorite && m.supportsTools && isChatModel(m.modelId)) ?? ms.find((m) => m.supportsTools && isChatModel(m.modelId))
     const m = pick(this.repo.listModels())
@@ -404,6 +447,7 @@ export class Services {
   /** This workbench only: what every workbench shares is closed by the host. */
   dispose(): void {
     this.offSettings()
+    for (const w of this.outsideWatch.values()) w.close()
     // what each session was in the middle of is noted, so it carries on when Prism is back
     this.agent.shutdown()
     this.agent.dispose()

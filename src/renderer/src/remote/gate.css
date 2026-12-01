@@ -4,7 +4,7 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: max(24px, env(safe-area-inset-top)) 18px max(24px, env(safe-area-inset-bottom));
+  padding: max(24px, var(--safe-area-inset-top, env(safe-area-inset-top))) 18px max(24px, var(--safe-area-inset-bottom, env(safe-area-inset-bottom)));
   background: radial-gradient(120% 80% at 50% 0%, color-mix(in srgb, var(--accent) 14%, transparent), transparent 60%), var(--bg-0);
   color: var(--text);
   font-family: var(--font-ui);

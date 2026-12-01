@@ -1,0 +1,12 @@
+{
+  "rules": [
+    {
+      "id": "47358583-6de8-4267-94ff-b28d9fedcb6a",
+      "enabled": true,
+      "text": "Never leave Prism offline after a manual update/upgrade — always re-arm it (with wait/retry checks) so it comes back up automatically.",
+      "block": "commands",
+      "paths": [],
+      "command": "(^|[;&|(\\n])[ \\t]*(sudo[ \\t]+)?((systemctl|service|launchctl)[ \\t]+(stop|disable|unload)\\b[^&;|\\n]*prism|service[ \\t]+[^ \\t;&|\\n]*prism[^ \\t;&|\\n]*[ \\t]+(stop|disable)\\b|prism[ \\t]+(stop|disable|down|offline)\\b)"
+    }
+  ]
+}

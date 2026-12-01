@@ -54,6 +54,10 @@ function notify(method, params) {
   send({ jsonrpc: '2.0', method, params })
 }
 
+/** Runs of the user's models this backend asked for, by run id, and who wants their progress. */
+const modelWatchers = new Map()
+const modelsChanged = new Set()
+
 /** What a gadget's backend gets to work with. */
 const api = {
   get dir() {
@@ -105,6 +109,27 @@ const api = {
   /** A picture of a web page or an HTML file: { mime, base64 }. opts: width, height, scale, waitMs. */
   capture(url, opts = {}) {
     return request('host/call', { method: 'page.capture', args: { url, ...opts } })
+  },
+  /**
+   * The user's models (needs "models": true in gadget.json). run() resolves with { ok, text, error? }
+   * and calls onEvent with { type: 'started' | 'doing' | 'text' | 'done' | 'failed', ... } as it goes.
+   */
+  models: {
+    list: () => request('host/call', { method: 'models.list', args: {} }),
+    run(opts, onEvent) {
+      const runId = `b${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`
+      if (typeof onEvent === 'function') modelWatchers.set(runId, onEvent)
+      const args = { runId, from: 'backend', model: opts && opts.model, instructions: opts && opts.instructions, workspace: opts && opts.workspace }
+      const p = request('host/call', { method: 'models.run', args }).finally(() => modelWatchers.delete(runId))
+      // api.models.cancel(p.runId) stops it
+      p.runId = runId
+      return p
+    },
+    cancel: (runId) => request('host/call', { method: 'models.cancel', args: { runId } }),
+    onChanged(cb) {
+      modelsChanged.add(cb)
+      return () => modelsChanged.delete(cb)
+    }
   },
   /** Passwords and keys, kept encrypted with the user's other secrets rather than in a file. */
   secrets: {
@@ -239,6 +264,28 @@ async function handle(msg) {
         if (typeof fn !== 'function') throw plain(`No handler named ${params.method}. Handlers: ${handlerList().join(', ') || 'none'}`)
         result = await fn(params.args || {}, api)
         break
+      }
+      // news from Prism: how a model run is going, or that the user's models changed
+      case 'host/event': {
+        const ev = params || {}
+        if (ev.event === '__models' && ev.data) {
+          const cb = modelWatchers.get(ev.data.runId)
+          if (cb) {
+            const { runId, ...rest } = ev.data
+            try {
+              cb(rest)
+            } catch (e) {
+              notify('log', { text: `models.run onEvent failed: ${(e && e.message) || e}` })
+            }
+          }
+        } else if (ev.event === '__models_changed') {
+          for (const cb of modelsChanged) {
+            try {
+              cb()
+            } catch {}
+          }
+        }
+        return
       }
       case 'shutdown':
         try {

@@ -9,6 +9,7 @@ import type { LineOrigin } from '@shared/types'
 import { prism } from './ipc'
 import { TOOL_TYPES } from '@shared/extend'
 import { fontReady } from './fonts'
+import { registerFacet } from './facet'
 
 declare global {
   interface Window {
@@ -45,6 +46,8 @@ export function setupMonaco(): typeof monaco {
   monaco.typescript.typescriptDefaults.setDiagnosticsOptions({ noSemanticValidation: true, noSyntaxValidation: false })
   monaco.typescript.javascriptDefaults.setDiagnosticsOptions({ noSemanticValidation: true, noSyntaxValidation: false })
   explainLines(monaco)
+  // the OS's app language
+  registerFacet(monaco)
 
   // what a file in .prism/tools can use (defineTool and the prism object), for completions and hovers
   monaco.typescript.typescriptDefaults.addExtraLib(TOOL_TYPES, 'file:///prism-tools-api.d.ts')

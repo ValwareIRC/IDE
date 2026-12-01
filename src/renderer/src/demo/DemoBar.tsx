@@ -93,6 +93,7 @@ export function DemoBar(): React.JSX.Element | null {
   const listen = useDemo((s) => s.listen)
   const atStepEnd = useDemo((s) => s.atStepEnd)
   const done = useDemo((s) => s.done)
+  const unattended = useDemo((s) => s.unattended)
 
   // touching anything stops the lesson where it is: it is your editor, not its editor.
   // The arrow keys move between steps, and space pauses or carries on.
@@ -135,7 +136,10 @@ export function DemoBar(): React.JSX.Element | null {
     }
   }, [demo])
 
+  // a lesson playing by itself is filmed: its controls would be in the video, and nobody is there to use them
+  // (the light and the caption beside it stay: they are part of what is shown)
   if (!demo) return null
+  if (unattended) return <DemoCoach />
   return (
     <>
       <DemoCoach />

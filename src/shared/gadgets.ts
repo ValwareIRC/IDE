@@ -49,8 +49,31 @@ export interface GadgetManifest {
     shell?: boolean
     network?: boolean
     workspace?: 'none' | 'read' | 'write'
+    /** May list the user's models and run them (prism.models): needed for prism.models.run. */
+    models?: boolean
   }
 }
+
+/** One of the user's models, as a gadget sees it (prism.models.list). */
+export interface GadgetModel {
+  /** What prism.models.run takes, the same key prism_helper takes. */
+  key: string
+  label: string
+  /** Where it comes from: the provider's name as set up in Prism ("Ollama", "Z.ai", "Claude"...). */
+  provider: string
+  /** Runs on this computer (Ollama, LM Studio, the OS's own model) rather than on someone's servers. */
+  local: boolean
+  /** Can use tools, so it can be given the project to read. */
+  tools: boolean
+}
+
+/** How a run is going, as it happens (prism.models.run's onEvent). */
+export type GadgetModelEvent =
+  | { type: 'started'; model: string }
+  | { type: 'doing'; text: string }
+  | { type: 'text'; text: string }
+  | { type: 'done'; text: string }
+  | { type: 'failed'; error: string }
 
 /** builtin: comes with Prism (resources/gadgets), read-only; a project or global gadget with the same id takes its place. */
 export type GadgetScope = 'project' | 'global' | 'builtin'

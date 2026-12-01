@@ -159,7 +159,7 @@ export function createGadgetTools(gm: GadgetManager): AgentTool[] {
       const files = Object.keys((a['files'] ?? {}) as Record<string, unknown>)
       return `write gadget ${str(a, 'id')} (${files.join(', ')})`
     },
-    async execute(args) {
+    async execute(args, ctx) {
       const id = str(args, 'id').trim()
       if (!GADGET_ID_RE.test(id)) return err('id must be lowercase letters, digits and dashes (2-40 chars)')
       const raw = args['files']
@@ -181,6 +181,7 @@ export function createGadgetTools(gm: GadgetManager): AgentTool[] {
       try {
         const was = gm.get(id)
         const info = await gm.write(id, files, scope)
+        gm.usedBy(id, ctx.background?.rootSessionId ?? ctx.sessionId)
         const copied = was?.scope === 'builtin' ? ` It is a copy of the one that comes with Prism, kept ${scope === 'project' ? 'in this project' : 'for every project'}, and takes its place; removing it brings the original back.` : ''
         const status = info.hasBackend ? `backend ${info.state}${info.error ? `: ${info.error}` : ''}` : 'UI only'
         const log = gm.logOf(id).slice(-8)
@@ -205,9 +206,10 @@ export function createGadgetTools(gm: GadgetManager): AgentTool[] {
     readOnly: true,
     risk: () => null,
     summary: (a) => `open gadget ${str(a, 'id')}`,
-    async execute(args) {
+    async execute(args, ctx) {
       const id = str(args, 'id')
       if (!gm.get(id)) return err(`No gadget named ${id}`)
+      gm.usedBy(id, ctx.background?.rootSessionId ?? ctx.sessionId)
       return { content: `Opened gadget ${id} for the user.`, isError: false, meta: { openGadget: id } }
     }
   }
@@ -228,7 +230,8 @@ export function createGadgetTools(gm: GadgetManager): AgentTool[] {
     readOnly: false,
     risk: () => 'medium',
     summary: (a) => `${str(a, 'id')}: ${str(a, 'method')}`,
-    async execute(args) {
+    async execute(args, ctx) {
+      gm.usedBy(str(args, 'id'), ctx.background?.rootSessionId ?? ctx.sessionId)
       try {
         // a built-in gadget does nothing in a project until the user turns it on there
         if (gm.isOff(str(args, 'id'))) return { content: `${str(args, 'id')} is not turned on in this project. Only the user can turn it on, by opening it from the Gadgets list; suggest it if it would help.`, isError: true }

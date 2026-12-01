@@ -130,8 +130,32 @@ export const GADGET_SDK_JS = `(() => {
       get: (key, fallback) => call('__host', { method: 'state.get', args: { key, fallback } }),
       set: (key, value) => call('__host', { method: 'state.set', args: { key, value } })
     },
-    shell: (command, opts) => call('__host', { method: 'shell', args: { command, ...(opts || {}) } })
+    shell: (command, opts) => call('__host', { method: 'shell', args: { command, ...(opts || {}) } }),
+    models: {
+      list: () => call('__host', { method: 'models.list', args: {} }),
+      run(opts, onEvent) {
+        const runId = 'u' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+        if (typeof onEvent === 'function') modelWatchers.set(runId, onEvent);
+        const o = opts || {};
+        const p = call('__host', { method: 'models.run', args: { runId, from: 'ui', model: o.model, instructions: o.instructions, workspace: o.workspace } })
+          .finally(() => modelWatchers.delete(runId));
+        // prism.models.cancel(p.runId) stops it
+        p.runId = runId;
+        return p;
+      },
+      cancel: (runId) => call('__host', { method: 'models.cancel', args: { runId } }),
+      onChanged(cb) { return prism.on('__models_changed', () => cb()); }
+    }
   };
+  // how each model run this panel started is going, passed to the onEvent it gave
+  const modelWatchers = new Map();
+  prism.on('__models', (d) => {
+    const cb = d && modelWatchers.get(d.runId);
+    if (!cb) return;
+    const ev = Object.assign({}, d);
+    delete ev.runId;
+    cb(ev);
+  });
   window.prism = prism;
   post({ type: 'hello' });
 })();`
@@ -167,7 +191,8 @@ Project gadgets live in .prism/gadgets/<id>/ inside the workspace, so small late
   "permissions": { "shell": true, "network": true, "workspace": "read" } }
 - id: lowercase letters/digits/dashes. "backend" is optional: leave it out for UI-only gadgets.
 - dependencies (optional): npm packages. Prism installs them into the gadget folder before the backend starts.
-- permissions are declarative (shown to the user); a backend is real Node and can do anything.
+- permissions are declarative (shown to the user); a backend is real Node and can do anything. "models": true is the one Prism
+  enforces: without it prism.models.list/run refuse.
 
 ## index.html (the UI, sandboxed iframe)
 Include the SDK and base styles first:
@@ -178,7 +203,7 @@ Then use window.prism:
 - prism.call(method, args) → Promise    call a backend handler
 - prism.on(event, cb)                   receive backend api.emit(event, data); prism.on('*', (ev, data) => …) for all
 - prism.theme                           { vars: { '--bg', '--text', '--accent', … } }; the CSS vars are also applied to :root
-- prism.agent.send(text)                ask the agent to do something (goes to the active session as a user message)
+- prism.agent.send(text)                ask the agent to do something (goes to the conversation working with this gadget, or the one in use now; a conversation long finished is never woken)
 - prism.ui.toast(title, detail) / prism.ui.openFile(path) / prism.ui.openPreview(path) / prism.ui.show()
 - prism.ui.attach(path, note)          hand the user a file as a card in their conversation (the phone can download it)
 - prism.ui.notify(title, body)         news for the user, on their phone too when Prism is out of sight
@@ -187,6 +212,19 @@ Then use window.prism:
 - prism.workspace.read(path) / write(path, content) / list(path)   (per permissions.workspace)
 - prism.state.get(key, fallback) / set(key, value)                  small persistent values per gadget
 - prism.shell(command, { cwd?, timeoutMs? }) → { code, stdout, stderr }  (per permissions.shell)
+- prism.models: the user's own models, every provider set up in Prism (Ollama, Z.ai, Claude…). Needs "models": true in permissions
+  (the panel shows "uses your models", as running one uses that account).
+  - prism.models.list() → [{ key, label, provider, local, tools }]   key is what run takes (the same key prism_helper takes);
+    local: runs on this computer (Ollama, LM Studio…); tools: can be given the project to read.
+  - prism.models.onChanged(cb)          the list changed (a provider added, removed or refreshed): call list() again
+  - const p = prism.models.run({ model: key, instructions, workspace: 'read' | 'none' }, onEvent) → Promise<{ ok, text, error? }>
+    workspace 'none' (default): one question, one answer, straight to the model. 'read': a short agent turn that may read and
+    search the project, nothing else (needs permissions.workspace too, and a model with tools: true).
+    onEvent(ev) as it goes: { type: 'started', model } · { type: 'doing', text } (what it is reading or doing) ·
+    { type: 'text', text } (the answer as it arrives, a piece at a time) · { type: 'done', text } (the whole answer) · { type: 'failed', error }.
+    It resolves when finished; it does not throw for a model's failure (ok: false, error) but does for a missing permission.
+  - prism.models.cancel(p.runId)        stop it; it resolves with ok: false, error 'Stopped.'
+  A run can take minutes (a model on this computer, a long project read): show its progress, and let the user stop it.
 Style: base.css gives dark HUD defaults; use var(--accent), var(--mint), var(--amber), var(--rose), .card, .mono, .dim, button.primary.
 Optional kit (after base.css): <link rel="stylesheet" href="prism-gadget://_sdk/kit.css"> <script src="prism-gadget://_sdk/kit.js"></script>
 gives the look of the gadgets that come with Prism: .k-app/.k-top/.k-title/.k-body (header + scrolling body), .k-tabs/.k-tab.on,
@@ -228,6 +266,8 @@ api inside the backend:
 - api.dir (gadget folder), api.root (workspace root path, '' if none)
 - api.workspace.read/write/list, api.state.get/set, api.agent.send(text), api.ui.toast/openFile/openPreview/show
 - api.ui.attach(path, note), api.ui.notify(title, body), api.capture(url, opts), api.secrets.get/set: as on the page
+- api.models.list() / onChanged(cb) / run({ model, instructions, workspace }, onEvent) / cancel(p.runId): exactly as prism.models
+  on the page; progress comes to the backend's onEvent. Run it here when the work should go on with the panel closed.
 Never write changing files into the gadget folder: it is watched. Use api.dataDir or api.state.
 
 ## What reloads when

@@ -77,7 +77,14 @@ http.on('upgrade', (req, socket, head) => {
   if (p.what === 'client') {
     const host = hosts.get(p.id)
     if (!host || !host.ws || host.ws.readyState !== host.ws.OPEN) return refuse(502, 'Bad Gateway')
-    if (host.conns.size >= MAX_PHONES_PER_HOST) return refuse(503, 'Service Unavailable')
+    // full: the oldest connection goes rather than the newest being turned away. Phones on patchy networks
+    // leave dead connections behind, and a full house of them once locked the phone out.
+    if (host.conns.size >= MAX_PHONES_PER_HOST) {
+      const [oldest, ows] = host.conns.entries().next().value
+      host.conns.delete(oldest)
+      try { ows.terminate() } catch {}
+      if (host.ws && host.ws.readyState === host.ws.OPEN) host.ws.send(frame(KIND.CLOSE, oldest))
+    }
     return wss.handleUpgrade(req, socket, head, (ws) => addClient(host, ws))
   }
 
@@ -134,6 +141,9 @@ function addClient(host, ws) {
   if (host.next > 0xffffffff) host.next = 1
   host.conns.set(conn, ws)
   host.ws.send(frame(KIND.OPEN, conn))
+  // a phone that stops answering pings has gone without saying so (see the sweep below)
+  ws.alive = true
+  ws.on('pong', () => (ws.alive = true))
 
   ws.on('message', (data, isBinary) => {
     if (!host.ws || host.ws.readyState !== host.ws.OPEN) return
@@ -148,6 +158,21 @@ function addClient(host, ws) {
   ws.on('close', gone)
   ws.on('error', gone)
 }
+
+// Every 30 seconds each phone connection is pinged; one that did not answer the last ping is ended, which tells
+// its computer (the close handler in addClient). Phone networks drop connections without telling either end.
+setInterval(() => {
+  for (const host of hosts.values()) {
+    for (const ws of host.conns.values()) {
+      if (!ws.alive) {
+        try { ws.terminate() } catch {}
+        continue
+      }
+      ws.alive = false
+      try { ws.ping() } catch {}
+    }
+  }
+}, 30_000).unref()
 
 // only this computer by default, behind a web server that adds TLS; HOST=0.0.0.0 for a server without one
 const HOST = (process.env.HOST || '127.0.0.1').trim()

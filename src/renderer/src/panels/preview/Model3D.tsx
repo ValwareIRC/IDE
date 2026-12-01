@@ -6,6 +6,8 @@ import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js'
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js'
 import { FBXLoader } from 'three/examples/jsm/loaders/FBXLoader.js'
 import { PLYLoader } from 'three/examples/jsm/loaders/PLYLoader.js'
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js'
+import { VRMLoaderPlugin, VRMUtils, type VRM } from '@pixiv/three-vrm'
 import { GIFEncoder, applyPalette, quantize } from 'gifenc'
 import { Camera, Film, Layers, Pause, Play, Ruler } from 'lucide-react'
 import { prism } from '@/lib/ipc'
@@ -55,6 +57,30 @@ function GltfModel({ url, onLoad }: { url: string; onLoad: (l: Loaded) => void }
   return <primitive object={gltf.scene} />
 }
 
+/**
+ * A VRM avatar: glTF underneath, but read through three-vrm so it gets its toon materials, its
+ * hair and clothes swinging (spring bones) and its face expressions, and is turned to face you
+ * (VRM 0 avatars are saved facing away).
+ */
+function VrmModel({ url, onLoad }: { url: string; onLoad: (l: Loaded) => void }): React.JSX.Element {
+  const gltf = useLoader(GLTFLoader, url, (loader) => {
+    loader.register((parser) => new VRMLoaderPlugin(parser))
+  })
+  const vrm = gltf.userData['vrm'] as VRM | undefined
+  useEffect(() => {
+    if (vrm) {
+      VRMUtils.rotateVRM0(vrm)
+      // hair swings outside the bounds the model was saved with
+      vrm.scene.traverse((o) => {
+        o.frustumCulled = false
+      })
+    }
+    onLoad({ object: gltf.scene, clips: gltf.animations })
+  }, [gltf, vrm, onLoad])
+  useFrame((_, dt) => vrm?.update(Math.min(dt, 0.1)))
+  return <primitive object={gltf.scene} />
+}
+
 function ObjModel({ url, onLoad }: { url: string; onLoad: (l: Loaded) => void }): React.JSX.Element {
   const obj = useLoader(OBJLoader, url)
   useEffect(() => {
@@ -93,6 +119,7 @@ function GeometryModel({ url, kind, onLoad }: { url: string; kind: 'stl' | 'ply'
 function Model({ url, ext, onLoad }: { url: string; ext: string; onLoad: (l: Loaded) => void }): React.JSX.Element {
   if (ext === '.obj') return <ObjModel url={url} onLoad={onLoad} />
   if (ext === '.fbx') return <FbxModel url={url} onLoad={onLoad} />
+  if (ext === '.vrm') return <VrmModel url={url} onLoad={onLoad} />
   if (ext === '.stl') return <GeometryModel url={url} kind="stl" onLoad={onLoad} />
   if (ext === '.ply') return <GeometryModel url={url} kind="ply" onLoad={onLoad} />
   return <GltfModel url={url} onLoad={onLoad} />
@@ -229,7 +256,7 @@ const b64 = (bytes: Uint8Array): string => {
 
 export function Model3D({ url, path }: { url: string; path: string }): React.JSX.Element {
   const ext = extname(path)
-  const unit = ext === '.glb' || ext === '.gltf' ? ' m' : ''
+  const unit = ext === '.glb' || ext === '.gltf' || ext === '.vrm' ? ' m' : ''
   const [wire, setWire] = useState(false)
   const [grid, setGrid] = useState(true)
   const [env, setEnv] = useState<'studio' | 'warm' | 'cool'>('studio')

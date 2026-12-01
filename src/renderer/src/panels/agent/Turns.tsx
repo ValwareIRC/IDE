@@ -13,6 +13,7 @@ import { prism } from '@/lib/ipc'
 import { cx, humanDuration } from '@/lib/format'
 import { useStickToBottom } from '@/lib/stickToBottom'
 import { AttachmentList } from './Cards'
+import { A2uiCards } from './A2ui'
 import { describeCall, StepBody } from './ToolRow'
 import { AssumptionCard, VerdictCard } from './Background'
 
@@ -701,6 +702,7 @@ function TurnInner(p: TurnProps): React.JSX.Element {
     <div className={cx('turn', `turn-${layout}`, running && 'running')} data-seg={seg.key} onMouseOver={onOver} onMouseOut={onOut} onClick={onClick}>
       {head}
       {body}
+      <A2uiCards sessionId={p.sessionId} items={steps.map((st) => st.item)} />
       <AttachmentList sessionId={p.sessionId} items={steps.map((st) => st.item)} />
       {layout !== 'strip' && needs}
       {layout !== 'strip' && after}

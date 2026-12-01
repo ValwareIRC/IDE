@@ -46,6 +46,12 @@ const RULES: Record<string, Rule[]> = {
     [/^()(type)\s+([A-Za-z_]\w*)/, 2, 3]
   ],
   markdown: [[/^()(#{1,6})\s+(.+?)\s*#*$/, 'heading', 3]],
+  // Facet 2 (the OS's app language): the app, its data, sections, fns and components
+  facet: [
+    [/^(\s*)(app|component|fn)\s+([A-Za-z_]\w*)/, 2, 3],
+    [/^(\s*)(data)\s+([A-Za-z_]\w*)/, 2, 3],
+    [/^(\s*)()(state|derived|view|style)\s*$/, 'section', 3]
+  ],
   css: [[/^(\s*)()([^{}@/][^{};]*?)\s*\{\s*$/, 'section', 3]],
   c: [
     [/^(\s*)(class|struct|enum|namespace|union)\s+([A-Za-z_]\w*)/, 2, 3],
@@ -66,7 +72,8 @@ const FAMILY: Record<string, string> = {
   cpp: 'c',
   csharp: 'c',
   java: 'c',
-  objectivec: 'c'
+  objectivec: 'c',
+  facet: 'facet'
 }
 
 const WORD_KIND: Record<string, string> = {
@@ -86,7 +93,10 @@ const WORD_KIND: Record<string, string> = {
   type: 'type',
   mod: 'section',
   module: 'section',
-  namespace: 'section'
+  namespace: 'section',
+  app: 'class',
+  component: 'class',
+  data: 'variable'
 }
 
 const NOT_FUNCTIONS = /^(if|for|while|switch|return|else|catch|sizeof|do)$/

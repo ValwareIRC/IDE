@@ -11,6 +11,7 @@ import type {
   Session,
   Effort,
   SessionExtras,
+  SessionThread,
   TranscriptItem,
   Usage,
   UsageSummary, SpendDay, FileVersion } from '@shared/types'
@@ -238,6 +239,7 @@ export class Repo {
   }
 
   getSessionExtras(id: string): SessionExtras {
+    const isThread = (t: unknown): t is SessionThread => !!t && typeof t === 'object' && typeof (t as SessionThread).itemId === 'string' && typeof (t as SessionThread).quote === 'string'
     const row = this.db.prepare('SELECT extras FROM sessions WHERE id = ?').get(id) as unknown as { extras?: string } | undefined
     const v = parse<Partial<SessionExtras>>(row?.extras, {})
     const wt = v.worktree && typeof v.worktree === 'object' && typeof v.worktree.path === 'string' && typeof v.worktree.branch === 'string' ? v.worktree : null
@@ -247,7 +249,7 @@ export class Repo {
     const budget = v.budget && typeof v.budget === 'object' ? { cost: typeof v.budget.cost === 'number' ? v.budget.cost : null, minutes: typeof v.budget.minutes === 'number' ? v.budget.minutes : null } : null
     const w = v.working
     const working = w && typeof w === 'object' && typeof w.since === 'number' ? { since: w.since, turn: w.turn === true, jobs: Array.isArray(w.jobs) ? w.jobs.filter((j) => typeof j === 'string') : [], resumes: typeof w.resumes === 'number' ? w.resumes : 0 } : null
-    return { pins: Array.isArray(v.pins) ? v.pins.filter((p) => typeof p === 'string') : [], instructions: typeof v.instructions === 'string' ? v.instructions : '', worktree: wt, claude: cl, skills: Array.isArray(v.skills) ? v.skills.filter((x) => typeof x === 'string') : [], toolSources: Array.isArray(v.toolSources) ? v.toolSources.filter((x) => typeof x === 'string') : [], wakeups, helpers, budget, sideOf: typeof v.sideOf === 'string' ? v.sideOf : null, effort: EFFORTS.includes(v.effort as Effort) ? (v.effort as Effort) : null, working }
+    return { pins: Array.isArray(v.pins) ? v.pins.filter((p) => typeof p === 'string') : [], instructions: typeof v.instructions === 'string' ? v.instructions : '', worktree: wt, claude: cl, skills: Array.isArray(v.skills) ? v.skills.filter((x) => typeof x === 'string') : [], toolSources: Array.isArray(v.toolSources) ? v.toolSources.filter((x) => typeof x === 'string') : [], wakeups, helpers, budget, sideOf: typeof v.sideOf === 'string' ? v.sideOf : null, thread: isThread(v.thread) ? { itemId: v.thread.itemId, quote: v.thread.quote } : null, threads: Array.isArray(v.threads) ? v.threads.filter((t) => isThread(t) && typeof t.id === 'string') : [], gadgetsUsed: v.gadgetsUsed && typeof v.gadgetsUsed === 'object' ? v.gadgetsUsed : {}, effort: EFFORTS.includes(v.effort as Effort) ? (v.effort as Effort) : null, working }
   }
 
   /** A session's children, oldest first. */

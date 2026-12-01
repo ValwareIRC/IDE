@@ -1,5 +1,6 @@
 import type { Endpoint, ToolCall, Usage } from '@shared/types'
 import { errorBody, readSse } from './sse'
+import { netFetch } from './unixFetch'
 import { clip, parseArgs, ProviderError, type ChatRequest, type ChatResult, type Message, type ProviderAdapter, type StreamEvent, type ToolSpec } from './types'
 
 /**
@@ -135,7 +136,7 @@ export const openaiAdapter: ProviderAdapter = {
   id: 'openai-compat',
 
   async listModels(ep, key) {
-    const res = await fetch(url(ep, '/models', key), { headers: headers(ep, key), signal: AbortSignal.timeout(20_000) })
+    const res = await netFetch(url(ep, '/models', key), { headers: headers(ep, key), signal: AbortSignal.timeout(20_000) })
     if (!res.ok) throw new ProviderError(`HTTP ${res.status}: ${clip(await errorBody(res))}`, res.status)
     const j = (await res.json()) as { data?: Array<{ id?: string }>; models?: Array<{ name?: string; id?: string }> }
     const ids = (j.data ?? j.models ?? []).map((m) => (typeof m?.id === 'string' ? m.id : typeof (m as { name?: string })?.name === 'string' ? (m as { name: string }).name : '')).filter(Boolean)
@@ -153,10 +154,15 @@ export const openaiAdapter: ProviderAdapter = {
     if (req.temperature !== undefined && req.temperature !== null) body['temperature'] = req.temperature
     if (req.maxTokens) body['max_tokens'] = req.maxTokens
     if (isZhipu(ep)) body['thinking'] = { type: req.reasoning === false ? 'disabled' : 'enabled' }
+    // the OS's built-in model (Qwen3, through llama.cpp) thinks first unless told not to
+    if (ep.baseUrl.startsWith('http+unix:') && req.reasoning === false) body['chat_template_kwargs'] = { enable_thinking: false }
+    // llama.cpp reports how far it is through a long prompt when asked (prompt_progress), shown as the status
+    const onComputer = ep.baseUrl.startsWith('http+unix:')
+    if (onComputer) body['return_progress'] = true
 
     const doFetch = async (b: Record<string, unknown>): Promise<Response> => {
       try {
-        return await fetch(url(ep, '/chat/completions', key), {
+        return await netFetch(url(ep, '/chat/completions', key), {
           method: 'POST',
           headers: headers(ep, key),
           body: JSON.stringify(b),
@@ -169,6 +175,26 @@ export const openaiAdapter: ProviderAdapter = {
     }
 
     let res = await doFetch(body)
+    // Valerie's OS starts its built-in model only when it is asked for, which takes about a minute: until then
+    // it answers 503 "loading". This waits for it (up to five minutes) rather than failing the message.
+    const until = Date.now() + 5 * 60_000
+    while (res.status === 503 && ep.baseUrl.startsWith('http+unix:')) {
+      const said = await res.clone().json().catch(() => null) as { error?: string; seconds_left?: number } | null
+      if (said?.error === 'no_room') throw new ProviderError("The model on this computer could not start: there is not enough free memory. Close something large, or pick another model.", 503, false)
+      if (said?.error !== 'loading' || Date.now() > until) break
+      const left = Number(said.seconds_left) || 0
+      yield { type: 'status', text: left > 0 ? `Starting the model on this computer: about ${Math.round(left)} seconds…` : 'Starting the model on this computer…' }
+      const wait = Math.min(15, Math.max(2, left || 5)) * 1000
+      await new Promise<void>((resolve, reject) => {
+        const t = setTimeout(resolve, wait)
+        req.signal?.addEventListener('abort', () => {
+          clearTimeout(t)
+          reject(new Error('aborted'))
+        }, { once: true })
+      })
+      res = await doFetch(body)
+      if (res.status !== 503) yield { type: 'status', text: null }
+    }
     if (!res.ok) {
       const text = await errorBody(res)
       if (res.status === 400 && /stream_options|thinking/i.test(text)) {
@@ -207,8 +233,21 @@ export const openaiAdapter: ProviderAdapter = {
     const acc = new Map<number, ToolAcc>()
     const started = new Set<number>()
 
-    for await (const payload of readSse(res, { signal: req.signal })) {
+    // A model on a processor alone can take many minutes over a long first prompt before it says anything; the
+    // usual three minutes of silence made Prism give up and start it over, so it never finished.
+    for await (const payload of readSse(res, { signal: req.signal, ...(onComputer ? { idleMs: 30 * 60_000 } : {}) })) {
       if (payload === '[DONE]') break
+      if (onComputer && payload.includes('prompt_progress')) {
+        try {
+          const pp = (JSON.parse(payload) as { prompt_progress?: { total?: number; processed?: number } }).prompt_progress
+          if (pp?.total) {
+            const pct = Math.min(100, Math.round(((pp.processed ?? 0) / pp.total) * 100))
+            yield { type: 'status', text: pct < 100 ? `Reading the conversation: ${pct}%…` : null }
+          }
+        } catch {
+          /* not progress after all */
+        }
+      }
       let j: {
         choices?: Array<{
           finish_reason?: string | null

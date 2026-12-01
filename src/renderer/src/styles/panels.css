@@ -3815,22 +3815,26 @@ button.dash-row:hover {
 
 /* ------------------------------------------------------------ while you were away */
 
-.catchup-bar {
-  position: fixed;
-  top: 46px;
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 61;
-  display: flex;
+/* "while you were away" lives in the status bar, so it covers nothing */
+.sb-catchup {
+  gap: 6px;
+  max-width: 560px;
+}
+.sb-catchup .clickable {
+  display: inline-flex;
   align-items: center;
-  gap: 10px;
-  max-width: min(760px, calc(100vw - 32px));
-  padding: 8px 10px 8px 14px;
-  border-radius: var(--r-pill);
-  border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--line));
-  background: color-mix(in srgb, var(--bg-2) 94%, transparent);
-  backdrop-filter: blur(14px);
-  box-shadow: 0 14px 40px rgb(from var(--shade) r g b / 0.45);
+  gap: 5px;
+  color: var(--text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sb-catchup .clickable b {
+  color: var(--accent);
+  font-weight: 600;
+}
+.sb-catchup .clickable:hover {
+  color: var(--text);
 }
 
 .catchup {
@@ -5326,3 +5330,51 @@ html.mobile .size-warn-close {
 .tree-row.picked { background: color-mix(in srgb, var(--accent) 16%, transparent); box-shadow: inset 2px 0 0 var(--accent); }
 .tree-row.drop-on, .tree.drop-on { background: color-mix(in srgb, var(--accent) 12%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 60%, transparent); }
 .tree-picked { padding: 4px 8px 6px; }
+
+/* Running programs: what the agents started (panels/started) */
+.started-panel { padding: 16px 20px; overflow: auto; height: 100%; display: flex; flex-direction: column; gap: 14px; }
+.started-head { display: flex; align-items: baseline; gap: 10px; }
+.started-head h2 { margin: 0; font-size: 15px; }
+.started-panel h3 { margin: 4px 0 6px; font-size: 13px; }
+.started-panel section p { margin: 0 0 8px; }
+.started-row { display: flex; align-items: center; gap: 12px; padding: 8px 10px; border: 1px solid var(--line, rgba(127, 127, 127, 0.2)); border-radius: 8px; margin-bottom: 6px; }
+.started-row.old { border-color: var(--warn, #e0a050); }
+.started-main { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 2px; }
+.started-name { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.started-cmd { min-width: 0; }
+
+/* ---------------------------------------------------------------- the room (panels/room) */
+.room-panel { height: 100%; display: flex; flex-direction: column; min-height: 0; }
+.room-head { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+.room-people { display: flex; gap: 6px; flex-wrap: wrap; min-width: 0; }
+.room-person { display: inline-flex; align-items: center; gap: 5px; max-width: 260px; padding: 3px 9px; border-radius: var(--r-pill); font-size: var(--fs-sm); background: hsl(var(--hue, 220) 60% 60% / 0.12); border: 1px solid hsl(var(--hue, 220) 60% 60% / 0.35); color: var(--text); cursor: pointer; }
+.room-person.you { background: var(--accent-12); border-color: var(--accent-35); cursor: default; }
+.room-person .room-status { color: var(--text-3); font-size: var(--fs-xs); }
+.room-person.running .room-status { color: var(--mint); }
+.room-person.waiting .room-status { color: var(--amber); }
+.room-flow { flex: 1; overflow: auto; padding: 14px; display: flex; flex-direction: column; gap: 10px; min-height: 0; }
+.room-msg { max-width: min(760px, 88%); align-self: flex-start; padding: 8px 12px; border-radius: var(--r-md); background: hsl(var(--hue, 220) 55% 55% / 0.08); border-left: 3px solid hsl(var(--hue, 220) 60% 60%); }
+.room-msg.mine { align-self: flex-end; background: var(--accent-12); border-left: none; border-right: 3px solid var(--accent); }
+.room-msg.question { border-left-color: var(--amber); background: rgba(224, 160, 80, 0.08); }
+.room-who { display: flex; align-items: center; gap: 6px; font-size: var(--fs-sm); margin-bottom: 4px; }
+.room-text { font-size: var(--fs-base); }
+.room-steps { display: inline-flex; align-items: center; gap: 5px; font-size: var(--fs-xs); color: var(--text-3); background: none; border: none; padding: 0 0 4px; cursor: pointer; }
+.room-step-list { margin: 0 0 6px 18px; padding: 0; color: var(--text-3); }
+.room-options { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; align-items: center; }
+.room-options .input { min-width: 220px; flex: 1; }
+.room-answered { margin-top: 6px; font-size: var(--fs-sm); color: var(--text-2); display: flex; align-items: center; gap: 6px; }
+.room-event { align-self: center; }
+.room-live { display: flex; align-items: center; gap: 6px; font-size: var(--fs-sm); color: hsl(var(--hue, 220) 60% 70%); }
+.room-paused { display: flex; align-items: center; gap: 8px; margin: 0 14px 8px; padding: 8px 12px; border-radius: var(--r-md); border: 1px solid var(--amber); font-size: var(--fs-sm); }
+.room-to { display: flex; gap: 4px; flex-wrap: wrap; }
+.room-to-pick { padding: 2px 9px; border-radius: var(--r-pill); font-size: var(--fs-xs); border: 1px solid var(--line); background: none; color: var(--text-2); cursor: pointer; max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.room-to-pick.on { color: var(--text); border-color: hsl(var(--hue, 330) 60% 65%); background: hsl(var(--hue, 330) 60% 60% / 0.15); }
+
+/* someone asking to talk, in every window */
+.link-asks { position: fixed; right: 18px; top: calc(var(--titlebar-h, 34px) + 14px); z-index: 60; display: flex; flex-direction: column; gap: 10px; width: min(420px, calc(100vw - 36px)); }
+.link-ask { background: var(--glass-strong, var(--bg-2)); backdrop-filter: blur(var(--blur, 12px)); border: 1px solid var(--accent-35); border-radius: var(--r-lg); box-shadow: var(--shadow-2); padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
+.link-ask-head { display: flex; gap: 8px; align-items: flex-start; font-size: var(--fs-md); }
+.link-ask-first { font-size: var(--fs-sm); color: var(--text-2); max-height: 120px; overflow: auto; white-space: pre-wrap; border-left: 2px solid var(--line-strong); padding-left: 8px; }
+.link-ask-buttons { display: flex; justify-content: flex-end; gap: 8px; }
+.bg-chip.incoming { border-color: var(--accent-35); }
+.bg-chip.room { cursor: pointer; }

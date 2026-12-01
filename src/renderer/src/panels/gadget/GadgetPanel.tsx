@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Bot, FolderOpen, Monitor, RefreshCw, ScrollText, Square, TriangleAlert, Wand2, Wrench } from 'lucide-react'
+import { Bot, FolderOpen, Sparkles, Monitor, RefreshCw, ScrollText, Square, TriangleAlert, Wand2, Wrench } from 'lucide-react'
 import type { GadgetInfo } from '@shared/ipc'
 import { prism } from '@/lib/ipc'
 import { useGadgets } from '@/state/gadgets'
@@ -141,6 +141,11 @@ export function GadgetPanel({ id }: { id: string }): React.JSX.Element {
         {info.tools.length > 0 && (
           <span className="chip xs accent" title={`The agent can operate this gadget:\n${info.tools.map((t) => `• ${t.name}: ${t.description}`).join('\n')}`}>
             <Bot size={10} /> <span className="chip-label">agent can use it</span>
+          </span>
+        )}
+        {info.permissions?.models && (
+          <span className="chip xs" title="This gadget can ask your models (the providers set up in Prism, Claude included) to answer for it, which uses those accounts">
+            <Sparkles size={10} /> <span className="chip-label">uses your models</span>
           </span>
         )}
         {info.hasBackend && (

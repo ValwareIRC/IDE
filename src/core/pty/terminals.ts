@@ -26,6 +26,18 @@ export function defaultShell(override: string | null): string {
   return process.env['SHELL'] || '/bin/bash'
 }
 
+/** Set by main/lessonRun.ts in a Prism started to play a lesson: the program its terminals run instead of a local shell. */
+function lessonShell(): { file: string; args: string[] } | null {
+  const raw = process.env['PRISM_LESSON_SHELL']
+  if (!raw) return null
+  try {
+    const v = JSON.parse(raw) as { file?: unknown; args?: unknown }
+    return typeof v.file === 'string' && Array.isArray(v.args) ? { file: v.file, args: v.args.map(String) } : null
+  } catch {
+    return null
+  }
+}
+
 export class Terminals {
   private records = new Map<string, TerminalRecord>()
   private dataListeners = new Map<string, Set<(d: string) => void>>()
@@ -39,9 +51,12 @@ export class Terminals {
     const place = placeOf(opts.cwd)
     // a WSL folder gets a WSL shell, an SSH folder a shell on that computer, each starting in the folder
     // the terminal library wants the program's full file name on Windows
-    const shell = place.kind === 'wsl' ? 'wsl.exe' : place.kind === 'ssh' ? (process.platform === 'win32' ? 'ssh.exe' : 'ssh') : defaultShell(this.shellOverride())
-    const args =
-      place.kind === 'wsl'
+    // a Prism playing a lesson by itself (main/lessonRun.ts): its terminal is a shell inside the lesson's sandbox
+    const sandbox = place.kind === 'local' && (opts.kind ?? 'user') === 'user' ? lessonShell() : null
+    const shell = sandbox ? sandbox.file : place.kind === 'wsl' ? 'wsl.exe' : place.kind === 'ssh' ? (process.platform === 'win32' ? 'ssh.exe' : 'ssh') : defaultShell(this.shellOverride())
+    const args = sandbox
+      ? sandbox.args
+      : place.kind === 'wsl'
         ? ['-d', place.distro, '--cd', remotePath(opts.cwd)]
         : place.kind === 'ssh'
           ? [...sshArgs(place.host, true), `cd ${sq(remotePath(opts.cwd))} && exec "${'$'}{SHELL:-sh}" -l`]

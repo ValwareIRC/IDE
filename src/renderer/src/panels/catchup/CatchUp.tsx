@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { create } from 'zustand'
-import { AlertTriangle, CheckCircle2, ChevronLeft, ChevronRight, Coffee, Hourglass, Footprints, Workflow, X } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, ChevronLeft, ChevronRight, Coffee, Hourglass, Footprints, Workflow } from 'lucide-react'
 import type { CatchUp } from '@shared/types'
 import { prism } from '@/lib/ipc'
 import { useApp } from '@/state/app'
@@ -27,6 +27,11 @@ export function watchPresence(): () => void {
   }
   let last = read()
   const check = async (): Promise<void> => {
+    // using Prism from the phone is being here too
+    if (!window.__prismMobile) {
+      const used = (await prism.remote.info().catch(() => null))?.lastUsed ?? 0
+      if (used > last) last = used
+    }
     const away = Date.now() - last
     const since = last
     const after = useApp.getState().settings?.assist?.catchUpAfterMin ?? AWAY_MS / 60_000
@@ -51,19 +56,24 @@ export function watchPresence(): () => void {
     t = Date.now()
     if (document.hasFocus()) seen()
   }
+  // the window in front counts as being here, typing or not (watching an agent work, say)
+  const watching = window.setInterval(() => {
+    if (document.hasFocus() && document.visibilityState === 'visible') seen()
+  }, 30_000)
   window.addEventListener('focus', onFocus)
   window.addEventListener('keydown', onActivity)
   window.addEventListener('pointerdown', onActivity)
   const first = window.setTimeout(() => void check().finally(seen), 2500)
   return () => {
     window.clearTimeout(first)
+    window.clearInterval(watching)
     window.removeEventListener('focus', onFocus)
     window.removeEventListener('keydown', onActivity)
     window.removeEventListener('pointerdown', onActivity)
   }
 }
 
-/** The small "while you were away" banner. */
+/** "While you were away", as an item in the status bar, where it covers nothing. */
 export function CatchUpBar(): React.JSX.Element | null {
   const { report, offered } = useCatchUp()
   if (!report || !offered) return null
@@ -77,24 +87,21 @@ export function CatchUpBar(): React.JSX.Element | null {
     report.runs.length ? `${report.runs.length} automation run${report.runs.length === 1 ? '' : 's'}` : ''
   ].filter(Boolean)
   return (
-    <div className="catchup-bar">
-      <Coffee size={14} className="accent" />
-      <span className="small">
-        <b>While you were away</b> ({timeAgo(report.since)}): {parts.join(', ')}.
-      </span>
+    <span className="sb-item sb-catchup">
       <button
-        className="btn sm solid"
+        className="clickable"
+        title={`While you were away (${timeAgo(report.since)}): ${parts.join(', ')}. Click to catch up.`}
         onClick={() => {
           useCatchUp.setState({ offered: false })
           useLayout.getState().openCatchUp()
         }}
       >
-        Catch up
+        <Coffee size={12} className="accent" /> Away {timeAgo(report.since).replace(/ ago$/, '')}: {parts.join(', ')} · <b>Catch up</b>
       </button>
-      <button className="icon-btn sm" title="Not now" onClick={() => useCatchUp.setState({ offered: false })}>
-        <X size={13} />
+      <button className="bg-x" title="Not now" onClick={() => useCatchUp.setState({ offered: false })}>
+        ×
       </button>
-    </div>
+    </span>
   )
 }
 

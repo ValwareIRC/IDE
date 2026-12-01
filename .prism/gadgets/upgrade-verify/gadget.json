@@ -1,0 +1,13 @@
+{
+  "id": "upgrade-verify",
+  "name": "Upgrade verify",
+  "description": "Whether the last upgrade of Prism worked: what its log says, which version is installed, and whether Prism is running — and it says so by itself when Prism comes back.",
+  "backend": "backend.mjs",
+  "permissions": { "shell": true },
+  "widget": {
+    "title": "Upgrade",
+    "actions": [
+      { "label": "Check now", "call": "state" }
+    ]
+  }
+}

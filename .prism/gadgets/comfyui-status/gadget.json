@@ -1,0 +1,13 @@
+{
+  "id": "comfyui-status",
+  "name": "ComfyUI status",
+  "description": "Whether ComfyUI is answering, which model files its work names, and when it last answered — watched continuously, so nobody has to ask twice.",
+  "backend": "backend.mjs",
+  "permissions": { "network": true },
+  "widget": {
+    "title": "ComfyUI",
+    "actions": [
+      { "label": "Check now", "call": "state" }
+    ]
+  }
+}

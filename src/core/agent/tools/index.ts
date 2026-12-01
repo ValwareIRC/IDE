@@ -13,6 +13,8 @@ import { rememberTool } from './remember'
 import { findReferencesTool, renameSymbolTool } from './refactor'
 import { createBrowserTools, type BrowserHost } from './browser'
 import { createScratchTool, type ScratchHost } from './scratch'
+import { createA2uiTools } from './a2ui'
+import { createLessonTools, type LessonHost } from './lessons'
 import { createUseSkillTool, type SkillHost } from './skills'
 import { createImpactTool, type ImpactHost } from './impact'
 import { findBreakingCommitTool } from './bisect'
@@ -39,6 +41,10 @@ export interface BuildToolsOptions {
   browser?: BrowserHost | null
   /** The scratchpad's runner, for run_snippet. */
   scratch?: ScratchHost | null
+  /** A conversation's history, for the A2UI tools (the lead agent only: the surfaces are in its conversation). */
+  a2ui?: ((sessionId: string) => import('@shared/types').TranscriptItem[]) | null
+  /** Writing lessons and having them played by themselves (the lead agent only). */
+  lessons?: LessonHost | null
   /** The user's own tools (.prism/tools). */
   custom?: AgentTool[]
   /** For check_impact: the session's latest changes. */
@@ -102,6 +108,8 @@ export function buildTools(o: BuildToolsOptions): Map<string, AgentTool> {
     if (o.impact) list.push(createImpactTool(o.impact))
     if (o.theme) list.push(createThemeTool(o.theme))
   }
+  if (o.a2ui) list.push(...createA2uiTools(o.a2ui))
+  if (o.lessons && !o.readOnly) list.push(...createLessonTools(o.lessons))
   // assumptions are worth writing down in plan mode too; proof belongs to the lead agent's own work
   if (!o.readOnly || o.plan) list.push(assumeTool)
   if (!o.readOnly && o.allowSpawn) list.push(doneWhenTool)

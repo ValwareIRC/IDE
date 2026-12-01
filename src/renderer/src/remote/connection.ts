@@ -141,6 +141,9 @@ const RETRY_MS = [1000, 3000, 7000, 15000]
 /** How long a still-open connection has to answer, after the app comes back, before it is treated as dead. */
 const CHECK_MS = 4000
 
+/** Away from the app longer than this, and it starts a fresh connection on coming back rather than catching up. */
+const AWAY_MS = 30_000
+
 /** How often an open app on screen makes sure its connection is still really there. */
 const ALIVE_MS = 25_000
 
@@ -238,6 +241,7 @@ export function connect(
     onState({ state: 'connected', via })
     // what the app showed is stale after a gap: it asks again
     for (const cb of listeners.get('remote:reconnected') ?? []) cb(null)
+    window.dispatchEvent(new Event('prism:reconnected'))
   }
 
   const transport: Transport = {
@@ -373,7 +377,22 @@ export function connect(
   // and kept listening would quietly reconnect a connection nothing is using.
   return attempt().then(
     () => {
-      document.addEventListener('visibilitychange', () => void wake())
+      // Back after a while: everything that happened meanwhile is queued on the old connection, and racing
+      // through it held up the check behind it until the app took the connection for dead and dropped it.
+      // So after more than half a minute away it starts a fresh connection instead, and shows the latest.
+      let hiddenAt = 0
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'hidden') {
+          hiddenAt = Date.now()
+          return
+        }
+        if (live && hiddenAt && Date.now() - hiddenAt > AWAY_MS) {
+          hiddenAt = 0
+          dropped(live.ws, 'Back after a while: starting fresh.')
+          return
+        }
+        void wake()
+      })
       window.addEventListener('online', () => void wake())
       controls?.({
         retry: () => {

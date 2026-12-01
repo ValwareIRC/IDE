@@ -45,7 +45,8 @@ while True:
         continue
     try:
         text = base64.b64decode(line).decode("utf-8")
-        samples, rate = k.create(text, voice=voice, speed=1.0, lang="en-gb")
+        # the voice's first letter is its accent: a for American, b for British
+        samples, rate = k.create(text, voice=voice, speed=1.0, lang="en-us" if voice.startswith("a") else "en-gb")
         buf = io.BytesIO()
         sf.write(buf, samples, rate, format="WAV", subtype="PCM_16")
         print("ok " + base64.b64encode(buf.getvalue()).decode("ascii"), flush=True)

@@ -148,6 +148,7 @@ export const MENUS: MenuGroup[] = [
         { id: 'view.tours', label: 'Tours (guided walks through the code)', disabled: !app.workspace, run: () => layout.openTours() },
         { id: 'view.catchup', label: 'While you were away (the last hour)', disabled: !app.workspace, run: () => void openCatchUp(Date.now() - 3_600_000) },
         { id: 'view.mission', label: 'Mission control (every session at a glance)', disabled: !app.workspace, run: () => layout.openMission() },
+        { id: 'view.started', label: 'Running programs (what the agents started)', run: () => layout.openStarted() },
         { id: 'view.tasks', label: 'Task board (jobs it does by itself)', disabled: !app.workspace, run: () => layout.openTasks() },
         { sep: true },
         { id: 'view.welcome', label: 'Welcome', run: layout.openWelcome },

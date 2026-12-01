@@ -6,7 +6,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { existsSync, mkdirSync } from 'node:fs'
 import { placeOf } from '@shared/place'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { app, safeStorage, type BrowserWindow } from 'electron'
 import type { McpStatus } from '@shared/types'
 import { CH } from '@shared/ipc'
@@ -26,6 +26,9 @@ import { IGNORED_DIRS, setHiddenDirs } from '@core/fs/paths'
 import { PhoneRemote } from './phone'
 import { Webhooks } from './webhooks'
 import { RemoteHost } from './remote'
+import { Companion } from './companion'
+import { setRoomDeps } from './rooms'
+import { linkRequests, linkWatch, type Background } from './background-host'
 import type { Settings } from '@shared/types'
 import { Services } from './services'
 import { bootLog } from './bootlog'
@@ -56,6 +59,8 @@ export class Shared {
   readonly phone: PhoneRemote
   readonly webhooks: Webhooks
   readonly remote: RemoteHost
+  /** The OS companion, when Prism runs on Valerie's OS (main/companion.ts). */
+  readonly companion: Companion
   private mcpClients = new Map<string, { client: McpClient; error: string | null; state: 'connecting' | 'connected' | 'error' }>()
 
   constructor(readonly host: Host) {
@@ -85,12 +90,23 @@ export class Shared {
         console.log(`[prism] imported ${mcp.length} MCP server(s) from the previous Prism`)
       }
     }
-    this.claude = new ClaudeCatalog(join(this.userData, 'claude-agent.json'), () => this.settings.get().claude, (st) => host.broadcast(CH.ClaudeChanged, st))
+    this.claude = new ClaudeCatalog(join(this.userData, 'claude-agent.json'), () => this.settings.get().claude, (st) => {
+      host.broadcast(CH.ClaudeChanged, st)
+      host.modelsChanged()
+    })
     this.spec = new SpecKeeper(join(this.userData, 'spec'))
     this.rules = new RuleBook(join(this.userData, 'rules.json'))
     this.learner = new Learner(join(this.userData, 'learning'))
     this.gadgetScout = new GadgetScout(join(this.userData, 'gadget-ideas'))
     this.phone = new PhoneRemote(this.userData, host)
+    this.companion = new Companion(this.userData, this.settings, this.repo)
+    this.companion.onStatus((st) => {
+      host.broadcast(CH.CompanionChanged, st)
+      host.modelsChanged()
+    })
+    this.companion.onFace((e) => host.broadcast(CH.CompanionFace, e))
+    this.companion.onLook((l) => host.broadcast(CH.CompanionLookChanged, l))
+    this.companion.start()
     this.webhooks = new Webhooks(this.userData, (root, id, body) => host.byRoot(root)?.automations.webhook(id, body) ?? false)
     this.remote = new RemoteHost(host, this.userData, this.vault)
     // settings saved before the phone app existed have no remote part
@@ -176,6 +192,7 @@ export class Shared {
 
   dispose(): void {
     this.remote.dispose()
+    this.companion.dispose()
     for (const [, rec] of this.mcpClients) rec.client.close()
     killAllJobs()
     try {
@@ -205,6 +222,22 @@ export class Host {
 
   constructor() {
     this.shared = new Shared(this)
+    // rooms span every window: each conversation is woken by the window that runs it
+    const repo = this.shared.repo
+    const backgroundOf = (id: string): Background | undefined => (this.bySession(id) ?? [...this.benches][0])?.agent.background
+    setRoomDeps({
+      title: (id) => repo.getSession(id)?.title ?? 'a conversation',
+      project: (id) => {
+        const w = repo.getSession(id)?.workspace
+        return w ? basename(w) : ''
+      },
+      notify: (id, text, meta, wake) => backgroundOf(id)?.notify({ sessionId: id, rootSessionId: id }, text, meta, wake),
+      userSpoke: (id) => backgroundOf(id)?.userSpoke(id),
+      answer: (id, questionId, answer) => this.bySession(id)?.agent.answer(id, questionId, answer),
+      limit: () => this.shared.settings.get().agent.roomLimit ?? 10,
+      changed: (roomId) => this.broadcast(CH.RoomChanged, roomId)
+    })
+    linkWatch.changed = () => this.broadcast(CH.LinkRequestsChanged, linkRequests(repo))
     // a workbench nobody has open is closed once its agents are done
     setInterval(() => this.sweep(), 30_000).unref()
     // a timer due in a project no window has open: the project opens in the background to take it
@@ -333,6 +366,11 @@ export class Host {
   }
 
   /** To every client of every workbench. */
+  /** The user's models changed: every window's gadgets that use them are told. */
+  modelsChanged(): void {
+    for (const b of this.benches) b.gadgets.modelsChanged()
+  }
+
   broadcast(channel: string, payload: unknown): void {
     for (const { client } of this.clients.values()) client.send(channel, payload)
   }

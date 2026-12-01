@@ -19,3 +19,5 @@ relay/node_modules/
 
 # each computer's own folders for the build scripts (scripts/apk.ps1, scripts/upgrade.ps1)
 scripts/local.ps1
+scripts/companion-test/.out/
+scripts/room-test/.out/

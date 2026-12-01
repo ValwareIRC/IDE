@@ -20,6 +20,7 @@ const BY_EXT: Record<string, string> = {
   '.scss': 'scss',
   '.less': 'less',
   '.md': 'markdown',
+  '.facet': 'facet',
   '.markdown': 'markdown',
   '.mdx': 'markdown',
   '.py': 'python',
@@ -99,7 +100,7 @@ export function languageFor(path: string): string {
 }
 
 export const IMAGE_EXT = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.ico', '.avif', '.svg'])
-export const MODEL3D_EXT = new Set(['.glb', '.gltf', '.obj', '.stl', '.fbx', '.ply', '.3mf'])
+export const MODEL3D_EXT = new Set(['.glb', '.gltf', '.vrm', '.obj', '.stl', '.fbx', '.ply', '.3mf'])
 export const AUDIO_EXT = new Set(['.mp3', '.wav', '.ogg', '.flac', '.m4a'])
 export const VIDEO_EXT = new Set(['.mp4', '.webm', '.mov'])
 export const PDF_EXT = new Set(['.pdf'])

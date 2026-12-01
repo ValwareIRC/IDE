@@ -17,6 +17,8 @@ import { createWorktree, removeWorktree } from '@core/git/worktree'
 import type { Repo } from '@core/store/repo'
 import type { Settings } from '@shared/types'
 import { isRemote } from '@shared/place'
+import type { LinkRequest } from '@shared/ipc'
+import { agentReplied, agentSaid, agentToUser, catchUp, joinRoom, leaveRoom, owedUser, roomOf } from './rooms'
 
 export interface BackgroundDeps {
   repo: Repo
@@ -31,7 +33,58 @@ export interface BackgroundDeps {
   wake(rootSessionId: string, notices: SystemItem[]): Promise<void>
   /** A desktop notification, when Prism is not in front. */
   desktop(sessionId: string, title: string, body: string): void
+  /** The other projects open now (in a window or working in the background), for messages between them. */
+  elsewhere?(): Array<{ root: string; status(sessionId: string): 'idle' | 'running' | 'waiting'; doing(sessionId: string): string }>
+  /** One line on what one of this project's sessions is doing (AgentHost.doing). */
+  doing?(sessionId: string): string
+  /** The deliverer of the other open project a session belongs to; null when it is this project's, or its project is not open. */
+  peer?(sessionId: string): Background | null
+  /** Put a notice straight into a turn that runs its own loop (Claude Code), which never stops to take its inbox; false when that is not the case. */
+  nudge?(rootSessionId: string, item: SystemItem): boolean
 }
+
+/**
+ * Sessions the user has allowed to talk, across every project (one set for all of Prism). A connection
+ * starts with the user's OK on the first message and lasts until either agent or the user hangs up, or
+ * Prism closes. Nothing else can make one, so no outside program can pass itself off as a session.
+ */
+const links = new Map<string, { a: string; b: string; since: number }>()
+const linkKey = (a: string, b: string): string => (a < b ? `${a}|${b}` : `${b}|${a}`)
+export const linked = (a: string, b: string): boolean => links.has(linkKey(a, b))
+function linksOf(id: string): Array<{ other: string; since: number }> {
+  return [...links.values()].filter((l) => l.a === id || l.b === id).map((l) => ({ other: l.a === id ? l.b : l.a, since: l.since }))
+}
+
+/** How long a request to talk waits for the user before giving up. */
+const LINK_ASK_MS = 10 * 60_000
+
+/**
+ * Requests to talk, waiting for the user. The question is put to the conversation being reached, not the
+ * one asking: letting someone in is the receiving side's call. Only conversations in this Prism can ask;
+ * nothing outside it can reach this at all.
+ */
+const linkAsks = new Map<string, { id: string; from: string; to: string; text: string; at: number; resolve: (ok: boolean | 'timeout') => void }>()
+/** Told when the waiting requests change, so every window can show them (main/host.ts). */
+export const linkWatch: { changed?(): void } = {}
+
+export function linkRequests(repo: Repo): LinkRequest[] {
+  return [...linkAsks.values()].map((r) => {
+    const a = repo.getSession(r.from)
+    const b = repo.getSession(r.to)
+    return { id: r.id, from: r.from, to: r.to, fromTitle: a?.title ?? 'a session', fromProject: a ? basename(a.workspace) : '', toTitle: b?.title ?? 'a session', toProject: b ? basename(b.workspace) : '', text: r.text.slice(0, 1200), at: r.at }
+  })
+}
+
+/** The user's answer to a request to talk. */
+export function answerLink(id: string, allow: boolean): { from: string; to: string } | null {
+  const r = linkAsks.get(id)
+  if (!r) return null
+  r.resolve(allow)
+  return { from: r.from, to: r.to }
+}
+
+/** Who wants to hear the reply when a session finishes its turn: one map for every window, as sessions in different projects talk. */
+const replyTo = new Map<string, string[]>()
 
 const TICK_MS = 15_000
 
@@ -43,8 +96,6 @@ export class Background implements BackgroundHost {
   private wakes = new Map<string, number>()
   /** Sessions already told they hit the limit, so the note is not repeated. */
   private toldLimit = new Set<string>()
-  /** Who wants to hear the reply when a session finishes its turn. */
-  private replyTo = new Map<string, string[]>()
   /** Notices gathered for a moment so news that arrives together wakes the agent once. */
   private gathering = new Map<string, { items: SystemItem[]; wake: boolean; timer: ReturnType<typeof setTimeout> }>()
   private changedTimers = new Map<string, ReturnType<typeof setTimeout>>()
@@ -62,10 +113,14 @@ export class Background implements BackgroundHost {
   // ------------------------------------------------------------ notices
 
   notify(target: NoticeTarget, text: string, meta: Record<string, unknown>, wake: boolean): void {
+    // a session in another open project is woken by that project, which runs its turns
+    const peer = this.d.peer?.(target.rootSessionId)
+    if (peer && peer !== this) return peer.notify(target, text, meta, wake)
     const item: SystemItem = { kind: 'system', id: randomUUID(), ts: Date.now(), subkind: 'notice', text, meta: { ...meta, wake } }
     // a helper still at work hears it before its next step
     if (target.sessionId !== target.rootSessionId && this.active.has(target.sessionId)) return this.toInbox(target.sessionId, item)
     const root = target.rootSessionId
+    if (this.d.running(root) && this.d.nudge?.(root, item)) return
     if (this.active.has(root) || this.d.running(root)) return this.toInbox(root, item)
     const g = this.gathering.get(root)
     if (g) {
@@ -141,12 +196,19 @@ export class Background implements BackgroundHost {
       this.d.repo.appendItem(root, i)
       this.d.emit(root, { type: 'item', item: i })
     }
-    const askers = this.replyTo.get(root)
+    const askers = replyTo.get(root)
     if (askers?.length && !aborted) {
-      this.replyTo.delete(root)
+      replyTo.delete(root)
       const title = this.d.repo.getSession(root)?.title ?? 'another session'
-      for (const a of askers) this.notify({ sessionId: a, rootSessionId: a }, `Session "${title}" (${root.slice(0, 8)}) replied:\n\n${lastText.trim() || '(it said nothing)'}`, { source: 'session-reply', from: root }, true)
+      // only while they are still connected: a hung-up session hears nothing more
+      for (const a of askers.filter((x) => linked(x, root))) {
+        agentReplied(root, a, lastText.trim())
+        const news = catchUp(a)
+        this.notify({ sessionId: a, rootSessionId: a }, `Session "${title}" (${root.slice(0, 8)}) replied:\n\n${lastText.trim() || '(it said nothing)'}${news ? `\n\n${news}` : ''}`, { source: 'session-reply', from: root }, true)
+      }
     }
+    // it was answering the user in the room: the answer is shown there
+    if (!aborted && owedUser(root)) agentToUser(root, lastText.trim())
     this.changed(root)
   }
 
@@ -191,7 +253,22 @@ export class Background implements BackgroundHost {
     const helpers = (this.d.repo.getSessionExtras(root).helpers ?? [])
       .filter((h) => running.includes(h.name) || h.copy)
       .map((h) => ({ name: h.name, task: h.task, running: running.includes(h.name), startedAt: h.startedAt, isolated: !!h.copy }))
-    return { jobs: jobsOf(root), timers: this.timers.list(root), helpers, wakes: this.wakes.get(root) ?? 0, wakeLimit: this.d.settings().agent.wakeLimit ?? 10 }
+    const withWhom = linksOf(root).map((l) => {
+      const s = this.d.repo.getSession(l.other)
+      return { id: l.other, title: s?.title ?? 'a session', project: s ? basename(s.workspace) : '', since: l.since }
+    })
+    const asks = linkRequests(this.d.repo)
+    return {
+      jobs: jobsOf(root),
+      timers: this.timers.list(root),
+      helpers,
+      links: withWhom,
+      incoming: asks.filter((r) => r.to === root),
+      asking: asks.filter((r) => r.from === root),
+      room: roomOf(root)?.id ?? null,
+      wakes: this.wakes.get(root) ?? 0,
+      wakeLimit: this.d.settings().agent.wakeLimit ?? 10
+    }
   }
 
   // ------------------------------------------------------------ timers
@@ -255,37 +332,110 @@ export class Background implements BackgroundHost {
     list: (root: string): SessionBrief[] => {
       const me = this.d.repo.getSession(root)
       if (!me) return []
-      return this.d.repo
-        .listSessions(me.workspace)
-        .filter((s) => s.id !== root)
-        .slice(0, 40)
-        .map((s) => {
-          const items = this.d.repo.listItems(s.id)
-          let lastWords = ''
-          for (let i = items.length - 1; i >= 0; i--) {
-            const it = items[i]!
-            if (it.kind === 'assistant' && it.text.trim()) {
-              lastWords = it.text.trim()
-              break
-            }
+      const brief = (s: { id: string; title: string; updatedAt: number; model: { modelId: string } | null }, status: SessionBrief['status'], project?: string, doing?: string): SessionBrief => {
+        const items = this.d.repo.listItems(s.id)
+        let lastWords = ''
+        for (let i = items.length - 1; i >= 0; i--) {
+          const it = items[i]!
+          if (it.kind === 'assistant' && it.text.trim()) {
+            lastWords = it.text.trim()
+            break
           }
-          return { id: s.id, title: s.title, status: this.d.status(s.id), updatedAt: s.updatedAt, lastWords: lastWords.slice(0, 400) }
-        })
+        }
+        return { id: s.id, title: s.title, status, updatedAt: s.updatedAt, lastWords: lastWords.slice(0, 400), ...(project ? { project } : {}), ...(s.model ? { model: s.model.modelId } : {}), ...(doing ? { doing } : {}) }
+      }
+      const here = this.d.repo
+        .listSessions(me.workspace)
+        .filter((s) => s.id !== root && !s.parentId)
+        .slice(0, 40)
+        .map((s) => brief(s, this.d.status(s.id), undefined, this.d.doing?.(s.id)))
+      // the other open projects: the ones busy now first, a few each
+      const there = (this.d.elsewhere?.() ?? [])
+        .filter((p) => p.root !== me.workspace)
+        .flatMap((p) =>
+          this.d.repo
+            .listSessions(p.root)
+            .filter((s) => !s.parentId)
+            .slice(0, 15)
+            .map((s) => brief(s, p.status(s.id), basename(p.root), p.doing(s.id)))
+        )
+        .sort((x, y) => Number(y.status !== 'idle') - Number(x.status !== 'idle') || y.updatedAt - x.updatedAt)
+      return [...here, ...there]
+    },
+    toUser: (root: string, text: string): string => {
+      if (!roomOf(root)) throw new Error('You share no room with the user right now: write to them in your own reply instead.')
+      agentToUser(root, text)
+      return 'Written to the user in the room.'
+    },
+    disconnect: (root: string, other: string, by: 'agent' | 'user'): boolean => {
+      if (!links.delete(linkKey(root, other))) return false
+      for (const id of [root, other]) if (!linksOf(id).length) leaveRoom(id)
+      const who = (id: string): string => this.d.repo.getSession(id)?.title ?? 'the other session'
+      const there = this.d.peer?.(other) ?? this
+      const mine = by === 'user' ? `The user disconnected you from "${who(other)}"` : `You ended the conversation with "${who(other)}"`
+      const theirs = by === 'user' ? `The user disconnected you from "${who(root)}"` : `"${who(root)}" ended the conversation with you`
+      this.notify({ sessionId: root, rootSessionId: root }, `${mine} (${other.slice(0, 8)}). Reaching it again needs the user's OK.`, { source: 'session', from: other, ended: true }, false)
+      there.notify({ sessionId: other, rootSessionId: other }, `${theirs} (${root.slice(0, 8)}). Reaching it again needs the user's OK.`, { source: 'session', from: root, ended: true }, false)
+      this.changed(root)
+      there.changed(other)
+      return true
     },
     message: async (from: string, to: string, text: string, wantReply: boolean): Promise<string> => {
       const a = this.d.repo.getSession(from)
       const b = this.d.repo.getSession(to)
       if (!a || !b) throw new Error('That session no longer exists.')
-      if (a.workspace !== b.workspace) throw new Error('That session belongs to another project.')
-      if (wantReply) this.replyTo.set(to, [...new Set([...(this.replyTo.get(to) ?? []), from])])
+      // the first message between two sessions waits for the user to let it in, on the side being reached
+      if (!linked(from, to)) {
+        const ok = await this.askToLetIn(from, to, text)
+        if (ok === 'timeout') throw new Error(`Nobody answered the request to talk with "${b.title}" within ${LINK_ASK_MS / 60_000} minutes, so nothing was sent. Ask again when the user is there.`)
+        if (!ok) throw new Error(`The user did not let you in to "${b.title}", so nothing was sent.`)
+        if (!linked(from, to)) links.set(linkKey(from, to), { a: from, b: to, since: Date.now() })
+        joinRoom(from, to)
+        this.changed(from)
+        ;(this.d.peer?.(to) ?? this).changed(to)
+      }
+      // the reply is sent when that session's turn ends, which its own project sees
+      const peer = this.d.peer?.(to)
+      if (peer && peer !== this) return peer.sessions.message(from, to, text, wantReply)
+      // into the room, where the user sees it; past the room's limit this refuses until the user says carry on
+      agentSaid(from, to, text)
+      // it answered the one waiting on it directly, so the end of its turn is not passed on as well
+      const owed = replyTo.get(from)
+      if (owed?.includes(to)) replyTo.set(from, owed.filter((x) => x !== to))
+      if (wantReply) replyTo.set(to, [...new Set([...(replyTo.get(to) ?? []), from])])
+      const news = catchUp(to)
       this.notify(
         { sessionId: to, rootSessionId: to },
-        `Message from another session, "${a.title}" (${from.slice(0, 8)}):\n\n${text}${wantReply ? '\n\n(Your answer at the end of this turn is passed back to it.)' : ''}`,
+        `Message from another session, "${a.title}" (${from.slice(0, 8)}${a.workspace !== b.workspace ? `, in the project ${basename(a.workspace)}` : ''}), sent through Prism with the user's OK:\n\n${text}${wantReply ? '\n\n(Your answer at the end of this turn is passed back to it.)' : ''}${news ? `\n\n${news}` : ''}\n\n(You share a room with it, which the user watches and can write in. message_session reaches it without asking the user again. disconnect_session ends it when you are done; the user can end it too.)`,
         { source: 'session', from },
         true
       )
       return `Delivered to "${b.title}". ${wantReply ? 'Its answer will come back to you as a notice when it finishes.' : ''}`.trim()
     }
+  }
+
+  /** Puts the request to the user on the side being reached, and waits for the answer. */
+  private askToLetIn(from: string, to: string, text: string): Promise<boolean | 'timeout'> {
+    return new Promise((resolve) => {
+      const id = randomUUID()
+      const there = this.d.peer?.(to) ?? this
+      const done = (ok: boolean | 'timeout'): void => {
+        if (!linkAsks.delete(id)) return
+        clearTimeout(timer)
+        this.changed(from)
+        there.changed(to)
+        linkWatch.changed?.()
+        resolve(ok)
+      }
+      const timer = setTimeout(() => done('timeout'), LINK_ASK_MS)
+      linkAsks.set(id, { id, from, to, text, at: Date.now(), resolve: done })
+      this.changed(from)
+      there.changed(to)
+      linkWatch.changed?.()
+      // shown as news in the conversation being reached
+      const asker = this.d.repo.getSession(from)?.title ?? 'A conversation'
+      there.d.desktop(to, this.d.repo.getSession(to)?.title ?? 'A conversation', `"${asker}" wants to talk with it. Let it in or not from the card at the top right.`)
+    })
   }
 
   // ------------------------------------------------------------ helpers' own copies

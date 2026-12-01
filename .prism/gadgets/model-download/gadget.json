@@ -1,0 +1,14 @@
+{
+  "id": "model-download",
+  "name": "Model download",
+  "description": "How far the big model files have got, how fast they are coming and how much longer — and whether the music server that needs them is running.",
+  "backend": "backend.mjs",
+  "permissions": { "shell": true, "network": true },
+  "widget": {
+    "title": "Model download",
+    "actions": [
+      { "label": "Resume", "call": "begin", "args": { "id": "ace-step" } },
+      { "label": "Stop", "call": "halt", "args": { "id": "ace-step" } }
+    ]
+  }
+}

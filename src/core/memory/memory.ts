@@ -34,6 +34,9 @@ export function parseMemory(text: string, scope: MemoryScope, fallbackName: stri
   return { name: field('name') || fallbackName, description: field('description'), body: (m ? m[2]! : text).trim(), scope }
 }
 
+/** Told when a personal memory is saved or forgotten, so the OS's companion can keep the same (main/companion.ts). */
+export const memoryWatch: { saved?(m: Memory, slug: string): void; removed?(m: Memory, slug: string): void } = {}
+
 /** Where memories are kept, for one project and for the user. */
 export class MemoryStore {
   constructor(
@@ -90,6 +93,7 @@ export class MemoryStore {
     }
     await mkdir(this.personalDir, { recursive: true })
     await writeFile(join(this.personalDir, `${slug}.md`), text, 'utf8')
+    memoryWatch.saved?.({ ...m, scope: 'personal' }, slug)
     return join(this.personalDir, `${slug}.md`)
   }
 
@@ -98,7 +102,10 @@ export class MemoryStore {
     if (!m) return false
     const slug = memorySlug(m.name)
     if (m.scope === 'project') await this.ws.delete(`${PROJECT_MEMORY_DIR}/${slug}.md`)
-    else await rm(join(this.personalDir, `${slug}.md`), { force: true })
+    else {
+      await rm(join(this.personalDir, `${slug}.md`), { force: true })
+      memoryWatch.removed?.(m, slug)
+    }
     return true
   }
 }

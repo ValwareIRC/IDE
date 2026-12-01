@@ -1,0 +1,21 @@
+{
+  "targets": [
+    {
+      "name": "Phone relay",
+      "server": "glow",
+      "shared": true,
+      "note": "glowsite.co.uk: /opt/prism-relay, service prism-relay on 127.0.0.1:8794, behind Apache at /relay/.",
+      "backup": [
+        { "name": "Keep the running relay", "run": "ssh glow \"cp /opt/prism-relay/server.js /opt/prism-relay/server.js.prev && cp /opt/prism-relay/package.json /opt/prism-relay/package.json.prev\"" }
+      ],
+      "steps": [
+        { "name": "Copy the new relay", "run": "scp relay/server.js relay/package.json glow:/opt/prism-relay/" },
+        { "name": "Install what it needs and restart it", "run": "ssh glow \"cd /opt/prism-relay && npm install --omit=dev --no-audit --no-fund --loglevel=error && systemctl restart prism-relay\"" }
+      ],
+      "health": { "command": "ssh glow \"sleep 2 && systemctl is-active prism-relay\"", "tries": 4, "waitMs": 3000 },
+      "rollback": [
+        { "name": "Put the old relay back", "run": "ssh glow \"cp /opt/prism-relay/server.js.prev /opt/prism-relay/server.js && cp /opt/prism-relay/package.json.prev /opt/prism-relay/package.json && systemctl restart prism-relay\"" }
+      ]
+    }
+  ]
+}

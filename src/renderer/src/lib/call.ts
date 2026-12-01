@@ -11,7 +11,7 @@ import { useSessions } from '@/state/sessions'
 import { prism } from './ipc'
 import { toastError } from '@/state/ui'
 import { transcribe } from './voice'
-import { makeSound, playSound, speak, stopSpeaking } from './speech'
+import { makeSound, playSound, speak, speaksOnOs, stopSpeaking } from './speech'
 
 interface CallState {
   /** The session being talked to, or null when there is no call. */
@@ -152,7 +152,8 @@ export function blip(): void {
 }
 
 export async function startCall(sessionId: string): Promise<void> {
-  if (live) return
+  if (live || onOs) return
+  if (speaksOnOs()) return startOsCall(sessionId)
   const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } })
   // The device muting the microphone (a headset switch, the system's own mute) counts as
   // the mute button, and its unmuting undoes only a mute it caused.
@@ -280,6 +281,69 @@ export async function startCall(sessionId: string): Promise<void> {
   useCall.setState({ on: sessionId, stage: 'listening', level: 0, said: '', muted: false })
 }
 
+/**
+ * A call on Valerie's OS. The OS lends Prism its microphone and does the hearing itself, as it does for
+ * the companion, and hands back what was said (main/companion.ts). The page gets no microphone there.
+ * Talking over a reply is heard the same way: words arriving while it speaks stop it.
+ */
+let onOs: { off: () => void } | null = null
+/** When the line being spoken began. */
+let lineStartedAt = 0
+
+async function startOsCall(sessionId: string): Promise<void> {
+  const off = prism.companion.onHeard((t) => {
+    if (!onOs || useCall.getState().muted) return
+    const stage = useCall.getState().stage
+    if (t.speech === 'end') {
+      useCall.setState({ level: 0 })
+      return
+    }
+    if (!t.final) {
+      useCall.setState({ level: 0.5 })
+      // its own voice leaking into the microphone as a line starts is not someone talking over it
+      if (t.speech === 'start' && t.overVoice && Date.now() - lineStartedAt < 300) return
+      // the OS heard someone start talking (it says so before it has the words): over a reply, that stops it
+      if (stage === 'speaking' && (t.speech === 'start' || !ownVoice(t.text))) {
+        stopSpeaking()
+        dropWhatIsWaiting()
+      }
+      if (stage !== 'working') useCall.setState({ stage: 'heard' })
+      return
+    }
+    useCall.setState({ level: 0 })
+    void sendHeard(sessionId, t.text.trim())
+  })
+  onOs = { off }
+  useCall.setState({ on: sessionId, stage: 'listening', level: 0, said: '', muted: false })
+  const ok = await prism.companion.listen().catch(() => false)
+  if (!ok) {
+    endCall()
+    throw new Error('The OS did not lend its microphone for the call.')
+  }
+}
+
+/** Something heard on the OS: sent, or used to steer a turn already running. */
+async function sendHeard(sessionId: string, text: string): Promise<void> {
+  if (!text || nothingSaid(text) || ownVoice(text)) {
+    if (useCall.getState().stage === 'heard') useCall.setState({ stage: 'listening' })
+    return
+  }
+  dropWhatIsWaiting()
+  useCall.setState({ stage: 'working' })
+  try {
+    const s = useSessions.getState()
+    if (s.live[sessionId]?.running) {
+      const took = await prism.agent.steer(sessionId, text).catch(() => false)
+      if (!took) s.enqueue(text, sessionId)
+    } else await s.send(text, {}, sessionId)
+  } catch (e) {
+    toastError(e, 'The call could not send that')
+    await sayOutLoud('Sorry, I did not catch that.').catch(() => {})
+  } finally {
+    if (useCall.getState().stage === 'working') useCall.setState({ stage: 'listening' })
+  }
+}
+
 /** One go: what you just said, sent, answered, and spoken back. */
 async function turn(sessionId: string): Promise<void> {
   if (!live || live.busy) return
@@ -392,6 +456,8 @@ async function enqueue(item: Waiting): Promise<void> {
       }
       if ('gesture' in next) {
         void import('./face').then((m) => m.faceGesture(next.gesture))
+        // the companion on the OS's desktop does the same
+        void prism.companion?.mirror({ act: next.gesture }).catch(() => {})
         continue
       }
       // Its own voice is not something you said, so the recording starts again here —
@@ -399,11 +465,12 @@ async function enqueue(item: Waiting): Promise<void> {
       // would throw away its header and leave the next thing you say unreadable.
       if (live && !live.busy && !useCall.getState().muted) listen(live)
       useCall.setState({ stage: 'speaking', said: next.say })
+      lineStartedAt = Date.now()
       recentlySaid.push({ text: next.say, at: Date.now() })
       while (recentlySaid.length > 40) recentlySaid.shift()
       try {
-        if (window.__prismMobile) {
-          // the phone's own voice makes the sound as it speaks; there is nothing to get ready
+        if (window.__prismMobile || speaksOnOs()) {
+          // the phone's own voice, or the OS companion's, makes the sound as it speaks; there is nothing to get ready
           await speak(next.say)
         } else {
           const sound = ahead && ahead.text === next.say ? ahead.sound : makeSound(next.say)
@@ -466,6 +533,11 @@ export function endCall(): void {
   stopSpeaking()
   dropWhatIsWaiting()
   deviceMuted = false
+  if (onOs) {
+    onOs.off()
+    onOs = null
+    void prism.companion.release().catch(() => {})
+  }
   const r = live
   live = null
   if (r) {

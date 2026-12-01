@@ -9,6 +9,10 @@ import { activeTheme, allThemes, applyTheme, sanitize } from '@/theme/apply'
 import { isHex } from '@shared/color'
 import { PRESETS, PRESET_GROUPS, PRESET_HINTS, buildColors } from '@shared/themePresets'
 import { fontOptions as listFonts } from '@/lib/fonts'
+
+/** Choosing a theme of your own stops Prism following the OS's look (it only matters on Valerie's OS). */
+// settings merge, so only this one switch changes
+const NOT_OS = { companion: { look: false } } as unknown as { companion: NonNullable<import('@shared/types').Settings['companion']> }
 import { cx } from '@/lib/format'
 
 type ColorKey = keyof ThemeColors
@@ -179,7 +183,7 @@ export function ThemeStudio(): React.JSX.Element {
   const own = themes.filter((t) => !t.builtin)
   const glowOn = settings.appearance.glow
 
-  const store = (t: Theme, list: Theme[] = own): Promise<void> => update({ appearance: { theme: t.id, themes: t.builtin ? list : [...list.filter((x) => x.id !== t.id), t], bg: t.colors.bg0 } })
+  const store = (t: Theme, list: Theme[] = own): Promise<void> => update({ appearance: { theme: t.id, themes: t.builtin ? list : [...list.filter((x) => x.id !== t.id), t], bg: t.colors.bg0 }, ...NOT_OS })
 
   function flush(): void {
     if (timer.current) window.clearTimeout(timer.current)
@@ -214,7 +218,7 @@ export function ThemeStudio(): React.JSX.Element {
     flush()
     setDraft(t)
     applyTheme(t, { glow: glowOn })
-    void update({ appearance: { theme: t.id, bg: t.colors.bg0 } }).catch(toastError)
+    void update({ appearance: { theme: t.id, bg: t.colors.bg0 }, ...NOT_OS }).catch(toastError)
   }
 
   const duplicate = (): void => {
@@ -252,7 +256,7 @@ export function ThemeStudio(): React.JSX.Element {
       setDraft(t)
       applyTheme(t, { glow: glowOn })
       // a pack brings several at once; the first one is put on
-      await update({ appearance: { theme: t.id, themes: [...own, ...got], bg: t.colors.bg0 } })
+      await update({ appearance: { theme: t.id, themes: [...own, ...got], bg: t.colors.bg0 }, ...NOT_OS })
       useUi.getState().toast('success', got.length === 1 ? `Added "${t.name}"` : `Added ${got.length} themes`, got.length === 1 ? 'It is in Your themes.' : 'They are in Your themes.')
     } catch (e) {
       toastError(e)

@@ -32,6 +32,7 @@ export const PANELS: Record<string, string> = {
   automations: 'automations',
   context: 'what the model is holding',
   mission: 'mission control (every session at a glance)',
+  started: 'running programs (what the agents started, and what was left running, with Stop)',
   work: 'the work pane (every step of one request, opened)',
   searchChats: 'search every conversation in the project',
   prs: 'pull requests: review one, or the current branch before pushing',

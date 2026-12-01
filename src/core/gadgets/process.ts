@@ -137,6 +137,15 @@ export class GadgetProcess {
     this.proc.stdin.write(JSON.stringify(obj) + '\n')
   }
 
+  /** A message to the backend that wants no answer (progress of a run it asked for). */
+  notify(method: string, params: unknown): void {
+    try {
+      this.write({ jsonrpc: '2.0', method, params })
+    } catch {
+      /* the backend has gone: nobody to tell */
+    }
+  }
+
   request(method: string, params: unknown, timeoutMs = 120_000): Promise<unknown> {
     const id = this.nextId++
     return new Promise((resolve, reject) => {

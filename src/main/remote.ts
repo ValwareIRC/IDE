@@ -4,7 +4,7 @@
 // desktop) are refused.
 import { app } from 'electron'
 import { networkInterfaces, hostname } from 'node:os'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { WebSocketServer, WebSocket, type RawData } from 'ws'
 import { CH } from '@shared/ipc'
@@ -34,6 +34,24 @@ interface Conn {
   close(): void
 }
 
+/** Under the relay's 48 MB limit (relay/server.js): it closes the whole link on anything bigger. */
+const MAX_MESSAGE = 40 * 1024 * 1024
+
+/**
+ * What went wrong with phone connections, one line each, kept in Prism's data folder (remote.log) so a lost
+ * connection can be explained afterwards. Never what was said: only that a connection closed, and why.
+ */
+let logFile = ''
+function logLine(text: string): void {
+  if (!logFile) return
+  try {
+    if (existsSync(logFile) && statSync(logFile).size > 512 * 1024) renameSync(logFile, logFile + '.old')
+    appendFileSync(logFile, `${new Date().toISOString()} ${text}\n`)
+  } catch {
+    /* a log that cannot be written is not worth a failure */
+  }
+}
+
 export class RemoteHost {
   private identity: KeyPair
   private devices: Device[] = []
@@ -48,6 +66,14 @@ export class RemoteHost {
   private file: string
   private settings: Settings = { enabled: false, port: 8793, relay: '', upnp: false }
   private outside = new PortMap(() => {})
+  /**
+   * Every paired connection, with when it last said anything. A phone network can drop a connection without
+   * telling either end, and the relay holds only so many per computer: after a patchy day out the dead ones
+   * filled it and the phone was turned away. A live phone asks something at least every two minutes
+   * (remote/watch.ts), so one silent for five is gone, and is closed here, which frees it on the relay too.
+   */
+  private open = new Set<{ heard: number; drop: () => void }>()
+  private sweeper: NodeJS.Timeout | null = setInterval(() => this.sweep(), 60_000)
 
   constructor(
     private host: Host,
@@ -55,6 +81,7 @@ export class RemoteHost {
     private vault: Vault
   ) {
     this.file = join(userData, 'remote-devices.json')
+    logFile = join(userData, 'remote.log')
     const saved = vault.get('remote-identity')
     this.identity = saved ? { secret: unb64(saved), public: publicOf(unb64(saved)) } : newKeyPair()
     if (!saved) vault.set('remote-identity', b64(this.identity.secret))
@@ -72,6 +99,9 @@ export class RemoteHost {
       /* kept in memory */
     }
   }
+
+  /** When a phone last asked for something. */
+  lastUsed = 0
 
   get hostId(): string {
     return hostIdOf(this.identity.public)
@@ -97,6 +127,7 @@ export class RemoteHost {
       relay: this.relay ? { url: this.relay.url, connected: this.relay.connected, error: this.relay.error } : null,
       devices: this.devices,
       connected: this.live,
+      lastUsed: this.lastUsed,
       outside: out,
       pairing: pairing ? { ...pairing, qr: JSON.stringify({ prism: PROTOCOL, id: this.hostId, key: b64(this.identity.public), code: pairing.code, name: hostname(), direct: reach, relay: this.relay?.url ?? '' }) } : null,
       error: this.error
@@ -150,6 +181,8 @@ export class RemoteHost {
 
   /** Quitting: the router opening is closed (best effort; its lease runs out in an hour anyway). */
   dispose(): void {
+    if (this.sweeper) clearInterval(this.sweeper)
+    this.sweeper = null
     void this.outside.close()
     this.stopDirect()
     this.stopRelay()
@@ -199,6 +232,17 @@ export class RemoteHost {
     const r = (this.relay = { url, ws: null as WebSocket | null, connected: false as boolean, error: null as string | null, conns: new Map<number, (kind: number, payload: Uint8Array) => void>(), retry: null as NodeJS.Timeout | null })
     const connect = (): void => {
       if (this.relay !== r) return
+      // one link at a time: the one before goes quietly, so it cannot report itself lost and start another
+      const before = r.ws
+      if (before) {
+        before.removeAllListeners()
+        before.on('error', () => {})
+        try {
+          before.terminate()
+        } catch {
+          /* already gone */
+        }
+      }
       const ws = new WebSocket(`${url.replace(/\/+$/, '')}/host?id=${encodeURIComponent(this.hostId)}&key=${encodeURIComponent(key!)}`)
       r.ws = ws
       ws.on('open', () => {
@@ -217,7 +261,10 @@ export class RemoteHost {
             via: 'relay',
             sendText: (t) => ws.send(relayFrame(RELAY_TEXT, f.conn, new TextEncoder().encode(t))),
             sendBinary: (b) => ws.send(relayFrame(RELAY_BINARY, f.conn, b)),
-            close: () => ws.send(relayFrame(RELAY_CLOSE, f.conn))
+            close: () => {
+              r.conns.delete(f.conn)
+              ws.send(relayFrame(RELAY_CLOSE, f.conn))
+            }
           }
           const feed = guarded(this.accept(conn), conn)
           r.conns.set(f.conn, (kind, payload) => feed(kind === RELAY_TEXT ? 'text' : kind === RELAY_BINARY ? 'binary' : 'close', payload))
@@ -227,11 +274,19 @@ export class RemoteHost {
           if (f.kind === RELAY_CLOSE) r.conns.delete(f.conn)
         }
       })
+      // A dropped link fires both "error" and "close", and each used to schedule a reconnect: every drop doubled
+      // the links, until ~127 of them were knocking each other off the relay hundreds of times a minute and taking
+      // the phone with them. Now a link reports its loss once, only the current one may, and one retry waits.
+      let reported = false
       const lost = (why: string): void => {
+        if (reported || r.ws !== ws) return
+        reported = true
         r.connected = false
         r.error = why
+        logLine('the relay link was lost: ' + why + ' (' + r.conns.size + ' phone connections went with it)')
         for (const to of r.conns.values()) to(RELAY_CLOSE, new Uint8Array())
         r.conns.clear()
+        if (r.retry) clearTimeout(r.retry)
         if (this.relay === r) r.retry = setTimeout(connect, 10_000)
       }
       ws.on('unexpected-response', (_req, res) => lost(`The relay said ${res.statusCode}${res.statusCode === 409 ? ': another Prism already uses this address there' : ''}.`))
@@ -249,6 +304,15 @@ export class RemoteHost {
     r.ws?.close()
   }
 
+  private note(text: string): void {
+    logLine(text)
+  }
+
+  private sweep(): void {
+    const now = Date.now()
+    for (const c of [...this.open]) if (now - c.heard > 5 * 60_000) c.drop()
+  }
+
   // ---------------------------------------------------------------- one connection
 
   /** The handshake, then requests. Returns where the connection's messages go. */
@@ -261,23 +325,44 @@ export class RemoteHost {
       if (waiting) this.unpaired--
       waiting = false
     }
-    if (++this.unpaired > 16) {
+    // Closing from this side always settles the count as well. Through the relay, a connection Prism closes is
+    // never reported closed back, so a refused or timed-out hello used to stay counted as mid-hello: after a
+    // reconnect storm the count stuck above the limit and every phone was shut out until Prism restarted.
+    const shut = (why: string): void => {
+      clearTimeout(timer)
       settled()
-      conn.close()
+      end()
+      this.note(`closed a connection: ${why}`)
+      try {
+        conn.close()
+      } catch {
+        /* already gone */
+      }
     }
-    const timer = setTimeout(() => !channel && conn.close(), 15_000)
+    const timer = setTimeout(() => !channel && shut('no hello within 15 seconds'), 15_000)
     const refuse = (why: string): void => {
       conn.sendText(JSON.stringify({ t: 'refused', why }))
-      conn.close()
+      shut(`refused: ${why}`)
     }
+    let ended = false
+    const end = (): void => {
+      if (ended) return
+      ended = true
+      this.open.delete(entry)
+      if (clientId) {
+        this.host.detach(clientId)
+        this.live = Math.max(0, this.live - 1)
+      }
+    }
+    // closed from this side when it has been silent too long (sweep): the far end and the relay are told
+    const entry = { heard: Date.now(), drop: (): void => shut('silent for five minutes') }
+    if (++this.unpaired > 16) shut('too many connections saying hello at once')
     return (kind, data) => {
+      entry.heard = Date.now()
       if (kind === 'close') {
         clearTimeout(timer)
         settled()
-        if (clientId) {
-          this.host.detach(clientId)
-          this.live = Math.max(0, this.live - 1)
-        }
+        end()
         return
       }
       if (!channel) {
@@ -318,11 +403,23 @@ export class RemoteHost {
           // the client is on the project in front on this computer, if any, until it picks another
           const ch = channel
           const id = `remote:${++this.seq}`
-          const client: Client = { id, kind: 'remote', send: (c, p) => conn.sendBinary(ch.seal({ ev: c, p })), window: () => null, focus: () => {} }
+          const client: Client = {
+            id,
+            kind: 'remote',
+            send: (c, p) => {
+              const sealed = ch.seal({ ev: c, p })
+              // one message too big for the relay ends the link for every phone: it is left out instead
+              if (sealed.length > MAX_MESSAGE) return this.note(`left out a ${c} message of ${Math.round(sealed.length / 1e6)} MB, too big to send`)
+              conn.sendBinary(sealed)
+            },
+            window: () => null,
+            focus: () => {}
+          }
           const front = this.host.workbenches().find((b) => b.workspace && this.host.clientsOf(b).some((c) => c.kind === 'window'))
           this.host.attach(client, front?.workspace?.root ?? null)
           clientId = id
           this.live++
+          this.open.add(entry)
         } catch (e) {
           console.error('[remote] hello', e)
           return refuse('That hello could not be read.')
@@ -334,13 +431,23 @@ export class RemoteHost {
       try {
         msg = channel.open(data) as typeof msg
       } catch {
-        return conn.close()
+        return shut('a message that could not be opened')
       }
       const ch = msg.ch ?? ''
       const args = Array.isArray(msg.a) ? msg.a : []
       const reply = (body: Record<string, unknown>): void => {
-        if (msg.id !== undefined) conn.sendBinary(channel!.seal({ id: msg.id, ...body }))
+        if (msg.id === undefined) return
+        let sealed = channel!.seal({ id: msg.id, ...body })
+        // one answer too big for the relay (a whole long conversation, say) ended the link for every phone
+        if (sealed.length > MAX_MESSAGE) {
+          const mb = Math.round(sealed.length / 1e6)
+          this.note(`answered ${ch} with an error: the answer was ${mb} MB`)
+          sealed = channel!.seal({ id: msg.id, e: `That answer is ${mb} MB, too big to send to the phone in one go.` })
+        }
+        conn.sendBinary(sealed)
       }
+      // someone is using Prism from a phone: the computer does not count them as away
+      this.lastUsed = Date.now()
       if (WINDOW_ONLY.has(ch)) return reply({ e: 'That only works in a Prism window on the computer.' })
       const dispatch = this.host.dispatch
       // the phone app can be newer than the app on the computer: say so rather than naming a channel
@@ -368,6 +475,7 @@ function guarded(feed: (kind: 'text' | 'binary' | 'close', data: Uint8Array) => 
       feed(kind, data)
     } catch (e) {
       console.error('[remote]', e)
+      logLine('a connection failed: ' + (e instanceof Error ? e.message : String(e)))
       if (kind !== 'close') conn.close()
     }
   }

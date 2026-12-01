@@ -7,7 +7,7 @@ import { isIgnoredDir, jail, relPosix } from './paths'
 const MAX_READ = 2 * 1024 * 1024
 const BINARY_EXT = new Set([
   '.png', '.jpg', '.jpeg', '.gif', '.webp', '.bmp', '.ico', '.tiff', '.avif', '.heic',
-  '.glb', '.gltf', '.fbx', '.obj', '.stl', '.blend', '.usdz', '.3ds', '.dae',
+  '.glb', '.gltf', '.vrm', '.fbx', '.obj', '.stl', '.blend', '.usdz', '.3ds', '.dae',
   '.mp3', '.wav', '.ogg', '.flac', '.m4a', '.mp4', '.webm', '.mov', '.mkv',
   '.zip', '.gz', '.7z', '.rar', '.tar', '.exe', '.dll', '.so', '.dylib', '.bin', '.wasm',
   '.pdf', '.woff', '.woff2', '.ttf', '.otf', '.eot', '.psd', '.ai', '.sqlite', '.db', '.uasset', '.umap', '.pak'

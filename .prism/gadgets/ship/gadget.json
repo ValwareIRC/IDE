@@ -1,0 +1,15 @@
+{
+  "id": "ship",
+  "name": "Ship",
+  "description": "Build Prism and the phone app, put the APK where the phone can reach it, and upgrade the installed copy. Shows which version is where.",
+  "backend": "backend.mjs",
+  "dependencies": { "qrcode": "^1.5.4" },
+  "permissions": { "shell": true, "network": true, "workspace": "read" },
+  "widget": {
+    "title": "Prism versions",
+    "actions": [
+      { "label": "Build", "call": "start", "args": { "what": "installer" } },
+      { "label": "APK", "call": "start", "args": { "what": "apk" } }
+    ]
+  }
+}

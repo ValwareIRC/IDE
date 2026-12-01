@@ -17,6 +17,7 @@ import { useEditor } from '@/state/editor'
 import { currentLook, lookKey, useLooking, type Look } from '@/state/looking'
 import { cancelRecording, useVoice } from '@/lib/voice'
 import { report } from '@/demo/bus'
+import { useCompanion } from '@/panels/settings/CompanionSection'
 import { registerSurface } from '@/demo/bus'
 
 const EFFORT_LABEL: Record<Effort, string> = { low: 'low', medium: 'medium', high: 'high', xhigh: 'very high', max: 'the most' }
@@ -250,7 +251,12 @@ export function Composer({ sessionId }: { sessionId: string | null }): React.JSX
   // before the first message there is no session: what was picked waits in `pending`
   const picked = mine && 'model' in mine ? mine.model : session ? session.model : pending.model
   const isAuto = routingOn && picked === null && (!!session || pending.model !== undefined)
-  const currentModel: ModelRef | null = isAuto ? null : (picked ?? settings?.roles.lead ?? null)
+  // on Valerie's OS its own AI is the default until another is chosen (main/companion.ts)
+  const companion = useCompanion()
+  // the companion's own mind when it can use tools, else the model built into the OS
+  const osPick = companion?.ai === 'ok' && settings?.companion?.model !== false ? ['os', 'local'].find((id) => models.some((m) => m.endpointId === 'os-companion' && m.modelId === id && m.supportsTools)) : undefined
+  const osModel: ModelRef | null = osPick ? { endpointId: 'os-companion', modelId: osPick } : null
+  const currentModel: ModelRef | null = isAuto ? null : (picked ?? settings?.roles.lead ?? osModel)
   const mode: PermissionMode = mine?.mode ?? session?.mode ?? pending.mode ?? settings?.permissions.mode ?? 'ask'
   // changed from somewhere else (the palette, another panel): follow that instead
   useEffect(() => {

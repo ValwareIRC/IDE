@@ -81,11 +81,15 @@ export function QuestionCard({ req, onAnswer }: { req: QuestionRequest; onAnswer
         <span>{req.question}</span>
       </div>
       {req.options.length > 0 && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+        <div role={req.multi ? 'group' : 'radiogroup'} aria-label={req.question} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+          <div className="q-how">{req.multi ? 'Choose as many as you like, then press Answer' : 'Choose one'}</div>
           {req.options.map((o) => (
             <button
               key={o.label}
+              role={req.multi ? 'checkbox' : 'radio'}
+              aria-checked={picked.has(o.label)}
               className={cx('q-option', picked.has(o.label) && 'on')}
+              title={o.description || undefined}
               onClick={() => {
                 if (req.multi) {
                   setPicked((p) => {
@@ -97,8 +101,13 @@ export function QuestionCard({ req, onAnswer }: { req: QuestionRequest; onAnswer
                 } else onAnswer(o.label)
               }}
             >
-              <span>{o.label}</span>
-              {o.description && <span className="d">{o.description}</span>}
+              <span className={cx('q-mark', req.multi ? 'many' : 'one')} aria-hidden>
+                {req.multi && picked.has(o.label) && <Check size={10} />}
+              </span>
+              <span className="q-words">
+                <span>{o.label}</span>
+                {o.description && <span className="d">{o.description}</span>}
+              </span>
             </button>
           ))}
         </div>
@@ -193,27 +202,41 @@ export function attachedIn(items: ToolItem[]): Attached[] {
   return out
 }
 
-type PhoneFiles = { save(o: { name: string; data: string; append: boolean }): Promise<void>; open(o: { name: string }): Promise<void> }
+type PhoneFiles = {
+  has(o: { key: string; name: string; size: number }): Promise<{ saved: boolean }>
+  save(o: { key: string; name: string; data: string; append: boolean }): Promise<void>
+  finish(o: { key: string; name: string }): Promise<void>
+  open(o: { key: string; name: string }): Promise<void>
+}
+
+/** The phone app's own file keeping (android/.../FilesPlugin.java); null in a phone's browser. */
+async function phoneFiles(): Promise<PhoneFiles | null> {
+  const { Capacitor, registerPlugin } = await import('@capacitor/core')
+  return Capacitor.isNativePlatform() ? registerPlugin<PhoneFiles>('Files') : null
+}
 
 /**
  * Fetches the file through the paired connection a piece at a time. In the app it is
- * saved on the phone and opened (an APK opens in the installer); in a phone's browser
- * it is handed to the browser as a download.
+ * kept on the phone, under its own key, and opened (an APK opens in the installer); in a
+ * phone's browser it is handed to the browser as a download.
  */
 async function fetchToPhone(sessionId: string, f: Attached, progress: (done: number) => void): Promise<void> {
-  const { Capacitor, registerPlugin } = await import('@capacitor/core')
-  const native = Capacitor.isNativePlatform() ? registerPlugin<PhoneFiles>('Files') : null
+  const native = await phoneFiles()
+  const key = f.itemId
   const pieces: BlobPart[] = []
   let at = 0
   for (;;) {
     const part = await prism.files.part(sessionId, f.itemId, at)
-    if (native) await native.save({ name: f.name, data: part.data, append: at > 0 })
+    if (native) await native.save({ key, name: f.name, data: part.data, append: at > 0 })
     else pieces.push(Uint8Array.from(atob(part.data), (c) => c.charCodeAt(0)))
     at = part.next
     progress(part.size ? at / part.size : 1)
     if (at >= part.size || !part.data) break
   }
-  if (native) return native.open({ name: f.name })
+  if (native) {
+    await native.finish({ key, name: f.name })
+    return native.open({ key, name: f.name })
+  }
   const url = URL.createObjectURL(new Blob(pieces))
   const a = Object.assign(document.createElement('a'), { href: url, download: f.name })
   a.click()
@@ -224,26 +247,50 @@ export function AttachmentCard({ sessionId, file }: { sessionId: string; file: A
   const phone = !!window.__prismMobile
   const [busy, setBusy] = useState<number | null>(null)
   const [trouble, setTrouble] = useState<string | null>(null)
+  // already on this phone from an earlier tap: it opens without being fetched again
+  const [saved, setSaved] = useState(false)
+  useEffect(() => {
+    if (!phone) return
+    let live = true
+    void phoneFiles()
+      .then((n) => n?.has({ key: file.itemId, name: file.name, size: file.size }))
+      .then((r) => live && setSaved(!!r?.saved))
+      .catch(() => {})
+    return () => {
+      live = false
+    }
+  }, [phone, file.itemId, file.name, file.size])
   const fail = (e: unknown): void => setTrouble(e instanceof Error ? e.message.replace(/^Error invoking remote method '[^']+': (Error: )?/, '') : String(e))
+  const fetchIt = (): void => {
+    setBusy(0)
+    void fetchToPhone(sessionId, file, setBusy)
+      .then(() => setSaved(true))
+      .catch(fail)
+      .finally(() => setBusy(null))
+  }
   const go = (): void => {
     setTrouble(null)
     if (!phone) return void prism.files.open(sessionId, file.itemId).catch(fail)
     if (busy !== null) return
-    setBusy(0)
-    void fetchToPhone(sessionId, file, setBusy)
-      .catch(fail)
-      .finally(() => setBusy(null))
+    if (!saved) return fetchIt()
+    // kept from before: open it; if it has gone (the app's data was cleared), fetch it again
+    void phoneFiles()
+      .then((n) => (n ? n.open({ key: file.itemId, name: file.name }) : Promise.reject(new Error('not kept here'))))
+      .catch(() => {
+        setSaved(false)
+        fetchIt()
+      })
   }
   return (
     <div className="attach-card">
-      <button className="attach-main" onClick={go} title={phone ? 'Download it to this phone and open it' : 'Open it'}>
+      <button className="attach-main" onClick={go} title={phone ? (saved ? 'It is on this phone: open it' : 'Download it to this phone and open it') : 'Open it'}>
         <span className="attach-icon">
           <FileDown size={16} />
         </span>
         <span className="attach-text">
           <span className="attach-name truncate">{file.name}</span>
           <span className="attach-sub truncate">
-            {trouble ?? (busy !== null ? `Downloading… ${Math.round(busy * 100)}%` : [humanSize(file.size), file.note].filter(Boolean).join(' · '))}
+            {trouble ?? (busy !== null ? `Downloading… ${Math.round(busy * 100)}%` : [humanSize(file.size), phone && saved ? 'on this phone' : '', file.note].filter(Boolean).join(' · '))}
           </span>
         </span>
         {busy !== null && <span className="attach-bar" style={{ width: `${busy * 100}%` }} />}

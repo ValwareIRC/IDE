@@ -1,0 +1,14 @@
+{
+  "id": "build-watch",
+  "name": "Build watch",
+  "description": "Whether the build is running, what it last said, and whether the installer has appeared in prism\\dist — and it runs the build itself, so a turn ending cannot kill it.",
+  "backend": "backend.mjs",
+  "permissions": { "shell": true },
+  "widget": {
+    "title": "Build",
+    "actions": [
+      { "label": "Build", "call": "begin" },
+      { "label": "Stop", "call": "halt" }
+    ]
+  }
+}

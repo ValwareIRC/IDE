@@ -40,6 +40,22 @@ export function protectedAmong(rules: UserRule[], paths: string[]): { rule: User
   return null
 }
 
+/**
+ * Whether a rule's pattern names something in this command. A match has to start at the start of a word:
+ * a rule against `nc` (netcat) is about that program, not "async" or "sync" or "pnpm build --since", and a
+ * rule against `curl` is not about "mycurlhelper". (A leading (?i) is not JavaScript's; Prism matches
+ * without regard to case anyway, so it is dropped.)
+ */
+export function commandHit(pattern: string, cmd: string): boolean {
+  const re = new RegExp(pattern.replace(/^\(\?[a-z]+\)/, ''), 'gi')
+  for (let m = re.exec(cmd); m; m = re.exec(cmd)) {
+    const at = m.index + (m[0].length - m[0].trimStart().length)
+    if (at === 0 || !/[\p{L}\p{N}_]/u.test(cmd[at - 1]!)) return true
+    if (m[0].length === 0) re.lastIndex++
+  }
+  return false
+}
+
 /** The rule this call breaks, if any. */
 export function breaks(rules: UserRule[], call: ToolCall): UserRule | null {
   for (const r of rules) {
@@ -52,7 +68,10 @@ export function breaks(rules: UserRule[], call: ToolCall): UserRule | null {
       const cmd = String(call.args['command'] ?? '')
       if (r.command) {
         try {
-          if (new RegExp(r.command, 'i').test(cmd)) return r
+          // a leading (?i) (how the model that turns a sentence into a rule often writes "any case") is not
+          // something JavaScript understands: left in, the pattern failed and the rule silently blocked nothing.
+          // Prism matches without regard to case anyway, so it is simply dropped.
+          if (commandHit(r.command, cmd)) return r
         } catch {
           /* a bad pattern matches nothing */
         }
@@ -118,8 +137,9 @@ export async function ruleFromSentence(model: ResolvedModel, sentence: string, f
   if (!r) throw new Error('The rule could not be worked out. Try saying it more plainly.')
   const block = r.block === 'commands' || r.block === 'both' ? r.block : 'files'
   const paths = Array.isArray(r.paths) ? r.paths.map(String).filter(Boolean).slice(0, 20) : []
-  const command = typeof r.command === 'string' && r.command.trim() ? r.command.trim() : null
-  if (command) new RegExp(command)
+  // (?i) is not JavaScript's; Prism matches without regard to case anyway (see breaks)
+  const command = typeof r.command === 'string' && r.command.trim() ? r.command.trim().replace(/^\(\?[a-z]+\)/, '') || null : null
+  if (command) new RegExp(command, 'i')
   if (!paths.length && !command) throw new Error('The rule did not name any files or commands to stop.')
   return { text: String(r.text ?? sentence).slice(0, 200), block, paths, command }
 }

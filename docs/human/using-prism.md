@@ -143,6 +143,8 @@ The microphone in the message box (Ctrl+Alt+V). Settings, Conversation, Voice in
 **Branching and side chats**
 - Right-click one of your messages, **Branch from here**: a new session with everything before it, and that message ready to change. On an answer: a new session that carries on from it. The original stays as it is.
 - `/side` or `/btw` followed by a question: a side chat opens beside the conversation with all of it, answers there, and **Bring it back** puts its answer in the conversation's message box.
+- **Interfaces from the agent (A2UI)**: an agent can show a real form, list, card or set of buttons in the conversation instead of describing one. Ask for it ("show me a form for this"), or it may offer one when that is easier. What you press goes back to the agent as your next message, and it can update the same interface. Interfaces are data drawn by Prism, so an agent cannot run code through them, and pictures from the internet are not loaded.
+- **Threads**: select some words in an answer and press the **Thread** button that appears above them (or right-click, **Start a thread on this**). The thread knows the whole conversation, starts with your words quoted, and nothing said in it comes back. The words stay marked in the answer, with a chip under it; click either to open the thread again. Settings, Conversation, **Threads open**: beside the conversation (the default), under the answer, or in a new tab. On the phone a thread is its own page.
 - Type `@` and part of a conversation's name to point at an earlier conversation: what was said there comes with your message.
 - Queued messages: click one to change it, the arrow sends it earlier. Right-click a conversation, **Pin to the top**.
 
